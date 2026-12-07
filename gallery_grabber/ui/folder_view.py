@@ -2304,8 +2304,8 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         # 3. Sort Items
         sort_mode = self.combo_sort.currentData() if hasattr(self, "combo_sort") else "date_desc"
         if sort_mode == "date_asc":
-            # Mais antigo primeiro (último baixado de cima para baixo)
-            items.sort(key=lambda it: (it.get("id", 0), it.get("created_at") or ""), reverse=True)
+            # Mais antigo primeiro
+            items.sort(key=lambda it: (str(it.get("created_at") or ""), int(it.get("id") or 0)))
         elif sort_mode == "name_asc":
             # Nome A-Z
             items.sort(key=lambda it: it.get("filename", "").lower())
@@ -2322,8 +2322,8 @@ class FolderExplorerWidget(QtWidgets.QWidget):
             # Formato/Extensão A-Z
             items.sort(key=lambda it: (it.get("extension", "").lower(), it.get("filename", "").lower()))
         else:
-            # Mais recente primeiro (topo da página / 1º baixado de cima para baixo)
-            items.sort(key=lambda it: (it.get("id", 0), it.get("created_at") or ""))
+            # Mais recente primeiro
+            items.sort(key=lambda it: (str(it.get("created_at") or ""), int(it.get("id") or 0)), reverse=True)
 
         if same_context:
             valid_keys = {it["archive_key"] for it in items}

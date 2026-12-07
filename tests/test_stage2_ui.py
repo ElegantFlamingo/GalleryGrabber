@@ -161,17 +161,17 @@ def test_sorting_and_filtering_options(qapp, tmp_path):
     explorer.show_folder_contents(folder)
     assert len(explorer.displayed_items) == 3
 
-    # Default: date_desc (newest / top-to-bottom download order: lowest ID first)
-    assert [it["filename"] for it in explorer.displayed_items] == ["aaa.png", "zzz.gif", "mmm.mp4"]
+    # Default: date_desc (newest created_at / highest ID first)
+    assert [it["filename"] for it in explorer.displayed_items] == ["mmm.mp4", "zzz.gif", "aaa.png"]
 
     # Selection must survive sort change & refresh inside the same folder
     target_key = explorer.displayed_items[0]["archive_key"]
     explorer.on_media_clicked(explorer.displayed_items[0], is_ctrl=False, is_shift=False)
     assert explorer.selected_keys == {target_key}
 
-    # Date asc (oldest / bottom-most downloaded post first: highest ID first)
+    # Date asc (oldest created_at / lowest ID first)
     explorer.set_sort_mode("date_asc")
-    assert [it["filename"] for it in explorer.displayed_items] == ["mmm.mp4", "zzz.gif", "aaa.png"]
+    assert [it["filename"] for it in explorer.displayed_items] == ["aaa.png", "zzz.gif", "mmm.mp4"]
     assert explorer.selected_keys == {target_key}
     assert explorer.media_cards[target_key].is_selected is True
 
