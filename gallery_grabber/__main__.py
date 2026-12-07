@@ -8,13 +8,22 @@ import os
 
 
 def _ensure_frozen_path() -> None:
-    """Prepend bundled executable directory to PATH for frozen builds (ffmpeg/ffprobe)."""
+    """Prepend bundled executable directory to PATH and configure CA certs for frozen builds."""
     if getattr(sys, "frozen", False):
         exe_dir = str(Path(sys.executable).resolve().parent)
         cur_path = os.environ.get("PATH", "")
         parts = cur_path.split(os.pathsep) if cur_path else []
         if exe_dir not in parts:
             os.environ["PATH"] = f"{exe_dir}{os.pathsep}{cur_path}" if cur_path else exe_dir
+        try:
+            import certifi
+
+            ca_path = certifi.where()
+            if ca_path and Path(ca_path).is_file():
+                os.environ.setdefault("SSL_CERT_FILE", ca_path)
+                os.environ.setdefault("REQUESTS_CA_BUNDLE", ca_path)
+        except Exception:
+            pass
 
 
 def _maybe_run_internal_worker() -> int | None:

@@ -6,12 +6,13 @@ Usage:
 """
 
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT_DIR = Path(SPECPATH).resolve().parent
 hidden_imports = collect_submodules("gallery_dl")
 build_meta = ROOT_DIR / "build_meta.json"
 datas = [(str(build_meta), ".")] if build_meta.is_file() else []
+datas += collect_data_files("certifi")
 
 a = Analysis(
     [str(ROOT_DIR / "gallery_grabber" / "__main__.py")],

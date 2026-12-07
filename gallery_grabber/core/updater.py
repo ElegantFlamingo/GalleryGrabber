@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
 import urllib.error
@@ -173,6 +174,27 @@ def _check_git_upstream_updates(app_root: Path, current_version: str, clean_repo
         return None
 
 
+def _build_ssl_context() -> ssl.SSLContext:
+    """Builds a verified TLS SSLContext using bundled certifi or distro CA bundle."""
+    try:
+        import certifi
+
+        ca_file = certifi.where()
+        if ca_file and Path(ca_file).is_file():
+            return ssl.create_default_context(cafile=ca_file)
+    except Exception:
+        pass
+    for ca_cand in (
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+    ):
+        if Path(ca_cand).is_file():
+            return ssl.create_default_context(cafile=ca_cand)
+    return ssl.create_default_context()
+
+
 def check_for_updates(
     repo: str,
     current_version: str = __version__,
@@ -204,7 +226,7 @@ def check_for_updates(
         headers["Authorization"] = f"Bearer {clean_token}"
     req = urllib.request.Request(api_url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 404):

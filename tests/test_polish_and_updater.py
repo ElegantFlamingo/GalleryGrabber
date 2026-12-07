@@ -192,7 +192,7 @@ def test_updater_and_env_config(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "urllib.request.urlopen",
-        lambda req, timeout=8.0: _FakeResp(
+        lambda req, timeout=8.0, context=None: _FakeResp(
             json.dumps({
                 "tag_name": "v0.9.0",
                 "body": "Melhorias gerais",
@@ -210,6 +210,11 @@ def test_updater_and_env_config(tmp_path, monkeypatch):
             }).encode("utf-8")
         ),
     )
+    import ssl
+    from gallery_grabber.core.updater import _build_ssl_context
+    ctx = _build_ssl_context()
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
     import sys
     monkeypatch.setattr(sys, "platform", "linux")
     info = check_for_updates("example-user/GalleryGrabber", current_version="0.1.0")
