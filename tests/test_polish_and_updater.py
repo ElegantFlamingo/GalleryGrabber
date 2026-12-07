@@ -560,3 +560,30 @@ def test_self_update_download_zip_appimage_and_changelog(qapp, tmp_path, monkeyp
     cl_dlg.close()
     reloaded.pending_changelog = None
     assert reloaded.pending_changelog is None
+
+    # 5. API HTTP 403 falls back transparently to github.com/.../releases/latest web redirect
+    import sys
+    import urllib.error
+
+    class _WebRedirectResp(io.BytesIO):
+        def geturl(self):
+            return "https://github.com/example-user/GalleryGrabber/releases/tag/v0.9.5"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def _fake_urlopen_403(req, timeout=8.0, context=None):
+        if "api.github.com" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 403, "rate limit exceeded", {}, None)
+        return _WebRedirectResp(b"<html></html>")
+
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_403)
+    monkeypatch.setattr(sys, "platform", "linux")
+    fb_info = check_for_updates("example-user/GalleryGrabber", current_version="0.1.3")
+    assert fb_info.error == ""
+    assert fb_info.available is True
+    assert fb_info.latest_version == "v0.9.5"
+    assert fb_info.asset_url == "https://github.com/example-user/GalleryGrabber/releases/download/v0.9.5/GalleryGrabber-x86_64.AppImage"

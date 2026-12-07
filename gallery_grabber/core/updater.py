@@ -200,6 +200,51 @@ def _build_ssl_context() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
+def _check_web_latest_release_fallback(
+    clean_repo: str,
+    current_version: str,
+    timeout: float = 8.0,
+) -> UpdateInfo | None:
+    """
+    Rate-limit-free fallback that resolves the latest release tag via GitHub's web redirect
+    (`https://github.com/<owner>/<repo>/releases/latest` -> `/releases/tag/<tag>`).
+    """
+    web_url = f"https://github.com/{clean_repo}/releases/latest"
+    req = urllib.request.Request(
+        web_url,
+        headers={"User-Agent": f"GalleryGrabber/{current_version}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
+            final_url = str(resp.geturl() or "").strip()
+    except Exception:
+        return None
+
+    marker = "/releases/tag/"
+    if marker not in final_url:
+        return None
+    latest_tag = final_url.split(marker, 1)[1].split("?", 1)[0].split("#", 1)[0].strip("/")
+    if not latest_tag:
+        return None
+
+    available = parse_semver(latest_tag) > parse_semver(current_version)
+    asset_name = (
+        "GalleryGrabber-windows-x86_64.zip"
+        if sys.platform == "win32"
+        else "GalleryGrabber-x86_64.AppImage"
+    )
+    return UpdateInfo(
+        available=available,
+        current_version=current_version,
+        latest_version=latest_tag,
+        release_notes="",
+        release_url=f"https://github.com/{clean_repo}/releases/tag/{latest_tag}",
+        error="",
+        asset_url=f"https://github.com/{clean_repo}/releases/download/{latest_tag}/{asset_name}",
+        asset_name=asset_name,
+    )
+
+
 def check_for_updates(
     repo: str,
     current_version: str = __version__,
@@ -234,12 +279,18 @@ def check_for_updates(
         with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
+        if exc.code == 403:
+            web_info = _check_web_latest_release_fallback(clean_repo, current_version, timeout=timeout)
+            if web_info is not None:
+                return web_info
         if exc.code in (401, 403, 404):
             git_info = _check_git_upstream_updates(root, current_version, clean_repo)
             if git_info is not None:
                 return git_info
         if exc.code == 404:
             msg = "Nenhuma release publicada encontrada neste repositório."
+        elif exc.code == 403:
+            msg = "Limite temporário da API do GitHub atingido (HTTP 403). Tente novamente em alguns minutos."
         else:
             msg = f"Erro HTTP {exc.code} ao consultar GitHub."
         return UpdateInfo(
