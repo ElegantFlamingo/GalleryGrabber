@@ -184,3 +184,36 @@ def test_backspace_alt_up_alt_home_and_search_input_safety(qapp, tmp_path):
         win._folder_sync_cancel.set()
         win.thread_pool.waitForDone(500)
         win.close()
+
+
+def test_back_from_queue_returns_to_previous_folder(qapp, tmp_path):
+    win, f1, _f2 = _make_window(tmp_path, qapp)
+    try:
+        win.on_folder_opened(f1)
+        win.explorer.enter_real_subfolder("SubA")
+        qapp.processEvents()
+        assert win.workspace_stack.currentIndex() == 0
+        assert win.current_folder is not None
+        assert win.current_folder.path == f1.path
+        assert win.explorer.current_rel_subfolder == "SubA"
+
+        # Switch to queue; pressing Back should return to f1/SubA instead of Library
+        win.switch_workspace_view("queue")
+        qapp.processEvents()
+        assert win.workspace_stack.currentWidget() is win.queue_view
+
+        win.navigate_back()
+        qapp.processEvents()
+        assert win.workspace_stack.currentIndex() == 0
+        assert win.current_folder is not None
+        assert win.current_folder.path == f1.path
+        assert win.explorer.current_rel_subfolder == "SubA"
+
+        # Pressing Forward returns to queue
+        win.navigate_forward()
+        qapp.processEvents()
+        assert win.workspace_stack.currentWidget() is win.queue_view
+    finally:
+        win._folder_sync_cancel.set()
+        win.thread_pool.waitForDone(500)
+        win.close()

@@ -1144,10 +1144,15 @@ class MainWindow(QtWidgets.QMainWindow):
                 view.set_card_size(width, from_preset=False, emit_signal=False)
 
     def _record_nav(self, folder: GalleryFolder | None, rel_subfolder: str = "") -> None:
+        fpath = str(folder.path) if folder else None
+        self._record_nav_state((fpath, rel_subfolder))
+
+    def _record_nav_section(self, section: str) -> None:
+        self._record_nav_state((f"__section__:{section}", ""))
+
+    def _record_nav_state(self, state: tuple[str | None, str]) -> None:
         if getattr(self, "_nav_lock", False):
             return
-        fpath = str(folder.path) if folder else None
-        state = (fpath, rel_subfolder)
         if hasattr(self, "_nav_history") and self._nav_history:
             if 0 <= self._nav_index < len(self._nav_history):
                 if self._nav_history[self._nav_index] == state:
@@ -1177,6 +1182,10 @@ class MainWindow(QtWidgets.QMainWindow):
         folder_path, rel_subfolder = state
         self._nav_lock = True
         try:
+            if isinstance(folder_path, str) and folder_path.startswith("__section__:"):
+                section = folder_path[len("__section__:"):]
+                self.switch_workspace_view(section)
+                return
             if hasattr(self, "workspace_stack"):
                 self.workspace_stack.setCurrentIndex(0)
             if folder_path is None:
@@ -1207,7 +1216,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     self.go_home()
         finally:
             self._nav_lock = False
-        self._update_nav_history_buttons()
+            self._update_nav_history_buttons()
 
     def toggle_theme(self) -> None:
         new_theme = "light" if is_dark_theme() else "dark"
@@ -1239,16 +1248,20 @@ class MainWindow(QtWidgets.QMainWindow):
             filter_mode = "all" if section == "library" else section
             self.set_library_filter(filter_mode)
         elif section == "feed":
+            self._record_nav_section("feed")
             self.workspace_stack.setCurrentWidget(self.feed_view)
             self.feed_view.refresh(self.folders)
         elif section == "favorites":
+            self._record_nav_section("favorites")
             self.workspace_stack.setCurrentWidget(self.favorites_view)
             self.favorites_view.refresh(self.folders)
         elif section == "tags":
+            self._record_nav_section("tags")
             self.workspace_stack.setCurrentWidget(self.global_search_view)
             self.global_search_view.refresh(self.folders)
             self.global_search_view.search_edit.setFocus()
         elif section == "queue":
+            self._record_nav_section("queue")
             self.workspace_stack.setCurrentWidget(self.queue_view)
 
     def _focus_global_search(self) -> None:
@@ -1257,6 +1270,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def run_global_search(self) -> None:
         query = self.search_input.text().strip() if hasattr(self, "search_input") else ""
+        self._record_nav_section("tags")
         self.left_sidebar.set_active_section("tags")
         self.workspace_stack.setCurrentWidget(self.global_search_view)
         self.global_search_view.search(self.folders, query)
