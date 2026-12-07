@@ -1,30 +1,36 @@
 # GalleryGrabber
 
-Organizador e visualizador desktop moderno para coleções locais e downloads via `gallery-dl`, construído em **Python + PySide6 + SQLite**.
+A fast, lightweight desktop media organizer, viewer, and `gallery-dl` downloader built with **Python**, **PySide6**, and **SQLite**.
 
-## Principais Recursos
-- **Biblioteca & Explorador de Pastas:** gerenciamento de galerias internas e pastas externas vinculadas, subpastas físicas reais, drag & drop não bloqueante com barra de progresso, seleção múltipla e exclusão segura via **Lixeira do sistema**.
-- **Navegação Completa por Teclado:** `Escape`, `Backspace` e `Alt+↑` para subir níveis, setas / `Home` / `End` para navegar, `Enter` para abrir, `F2` para renomear pastas/subpastas/mídias, `F5` para atualizar, `Ctrl+Scroll` ou `P / M / G` para ajustar tamanhos em todas as abas e `F1` / `?` para ver todos os atalhos.
-- **Visualizador Integrado (Imagens, GIFs e Vídeos):** zoom/pan/rotação, prefetch automático da próxima imagem, filmstrip sob demanda, controles VLC-style (loop A–B, captura de quadro, velocidade) e slideshow aleatório O(1).
-- **Tags, Busca Global & Novidades:** busca instantânea por `#tag`, `-excluir`, tipo, favoritos, não vistos e menu de contexto com ações em lote.
-- **Detector de Duplicatas:** busca em segundo plano com progresso e cancelamento imediato, detecção exata (hash parcial) e visual (dHash 64-bit em imagens e vídeos), filtro por tipo de arquivo, cards visuais em grade e comparação lado a lado.
-- **Auto-Update via GitHub Releases:** verificação automática/manual em *Configurações → Geral → Atualizações* com suporte a `git pull --ff-only`.
+> **Note:** This project was built with AI assistance.
 
-## Requisitos & Execução Local
-- Python 3.11+ com `PySide6` e `gallery-dl` (e `ffmpeg` no `PATH` para thumbnails de vídeo).
+## Main Features
+- **Folder Library & Explorer:** Manage local and linked folders with real subfolders, non-blocking drag-and-drop, multi-selection, and safe deletion via the system Trash.
+- **Keyboard Navigation:** File-explorer shortcuts (`Escape`, `Backspace`, `Alt+Up`, Arrow keys, `Enter`, `F2` rename, `F5` refresh, `P / M / G` or `Ctrl+Scroll` card sizing, `F1` / `?` shortcuts guide).
+- **Built-in Viewer:** View images, GIFs, and videos with zoom/pan/rotation, background next-image prefetch, on-demand filmstrip, VLC-style video controls (A–B loop, frame capture, speed), and shuffle slideshow.
+- **Tags, Search & Recent Feed:** Instant search using `#tag`, `-exclude`, media type, favorites, and unseen filters, with batch context-menu actions.
+- **Duplicate Finder:** Background cancellable scan with exact (hash) and visual (64-bit perceptual dHash for images and videos) matching, file-type filters, and side-by-side preview.
+- **GitHub Update Checker:** Check for updates directly in *Settings → General → Updates*.
+
+## Download (Linux AppImage)
+Download `GalleryGrabber-x86_64.AppImage` from **Releases**, then run:
 
 ```bash
+chmod +x GalleryGrabber-x86_64.AppImage
+./GalleryGrabber-x86_64.AppImage
+```
+
+*(Optional: install `ffmpeg` on your system for video thumbnail extraction.)*
+
+## Run from Source
+Requires Python 3.11+ (and optional `ffmpeg` in `PATH`):
+
+```bash
+pip install -r requirements.txt
 python3 -m gallery_grabber
 ```
 
-## Configuração de Atualizações (`.env`)
-Copie `.env.example` para `.env` (opcional) ou configure diretamente em **Configurações → Geral → Atualizações (GitHub)**:
-
-```env
-GALLERYGRABBER_UPDATE_REPO=seu-usuario/GalleryGrabber
-```
-
-## Testes
+## Tests
 ```bash
 pytest -q
 ```

@@ -22,8 +22,9 @@ if ! "$PYTHON_BIN" -m PyInstaller --version >/dev/null 2>&1; then
     exit 1
 fi
 
-if ! command -v appimagetool >/dev/null 2>&1; then
-    echo "Erro: 'appimagetool' não encontrado no PATH." >&2
+APPIMAGE_TOOL="${APPIMAGE_TOOL:-appimagetool}"
+if ! command -v "$APPIMAGE_TOOL" >/dev/null 2>&1 && [ ! -x "$APPIMAGE_TOOL" ]; then
+    echo "Erro: '$APPIMAGE_TOOL' não encontrado no PATH." >&2
     exit 1
 fi
 
@@ -52,5 +53,5 @@ Categories=Utility;Network;
 Terminal=false
 EOF
 
-ARCH=x86_64 appimagetool "$APPDIR" "$OUT_APPIMAGE"
+ARCH=x86_64 "$APPIMAGE_TOOL" "$APPDIR" "$OUT_APPIMAGE"
 echo "AppImage gerado em: $OUT_APPIMAGE"
