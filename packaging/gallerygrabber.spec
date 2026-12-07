@@ -10,12 +10,14 @@ from PyInstaller.utils.hooks import collect_submodules
 
 ROOT_DIR = Path(SPECPATH).resolve().parent
 hidden_imports = collect_submodules("gallery_dl")
+build_meta = ROOT_DIR / "build_meta.json"
+datas = [(str(build_meta), ".")] if build_meta.is_file() else []
 
 a = Analysis(
     [str(ROOT_DIR / "gallery_grabber" / "__main__.py")],
     pathex=[str(ROOT_DIR)],
     binaries=[],
-    datas=[],
+    datas=datas,
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},

@@ -17,7 +17,12 @@ from gallery_grabber.core.config import AppConfig
 from gallery_grabber.core.folder import discover_folders
 from gallery_grabber.core.system_integration import is_autostart_enabled, set_autostart_enabled
 from gallery_grabber.core.thumbnails import cleanup_orphan_thumbnails
-from gallery_grabber.core.updater import UpdateApplyWorker, UpdateCheckWorker, validate_github_repo
+from gallery_grabber.core.updater import (
+    UpdateApplyWorker,
+    UpdateCheckWorker,
+    is_git_checkout,
+    validate_github_repo,
+)
 from gallery_grabber.core.auth import (
     analyze_cookies,
     detect_installed_browsers,
@@ -271,6 +276,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self._pixiv_workers: list[_PixivExchangeWorker] = []
         self._update_check_worker: UpdateCheckWorker | None = None
         self._update_apply_worker: UpdateApplyWorker | None = None
+        self._last_update_info = None
         self._pixiv_code_verifier: str = ""
         self._closing = False
 
@@ -907,6 +913,7 @@ class SettingsDialog(QtWidgets.QDialog):
     @QtCore.Slot(object)
     def _on_update_check_completed(self, info) -> None:
         self._update_check_worker = None
+        self._last_update_info = info
         if self._closing:
             return
         self.btn_check_updates.setEnabled(True)
@@ -920,6 +927,9 @@ class SettingsDialog(QtWidgets.QDialog):
                 "statusSuccess",
                 f"Nova versão disponível: {info.latest_version} (atual: v{info.current_version}).",
             )
+            self.btn_apply_update.setText(
+                "Atualizar Agora (git pull)" if is_git_checkout() else "Baixar Nova Versão"
+            )
             self.btn_apply_update.setVisible(True)
         else:
             self.btn_apply_update.setVisible(False)
@@ -930,6 +940,25 @@ class SettingsDialog(QtWidgets.QDialog):
             )
 
     def _on_apply_update_clicked(self) -> None:
+        if not is_git_checkout():
+            info = self._last_update_info
+            target_url = str(getattr(info, "asset_url", "") or getattr(info, "release_url", "") or "").strip()
+            self.lbl_update_status.setVisible(True)
+            if target_url.startswith("https://github.com/"):
+                QtGui.QDesktopServices.openUrl(QtCore.QUrl(target_url))
+                _set_status_label(
+                    self.lbl_update_status,
+                    "statusSuccess",
+                    "Download da nova versão aberto no navegador!",
+                )
+            else:
+                _set_status_label(
+                    self.lbl_update_status,
+                    "statusError",
+                    "Link de download da release indisponível.",
+                )
+            return
+
         self.btn_apply_update.setEnabled(False)
         self.btn_check_updates.setEnabled(False)
         self.lbl_update_status.setVisible(True)

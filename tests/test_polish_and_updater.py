@@ -197,13 +197,42 @@ def test_updater_and_env_config(tmp_path, monkeypatch):
                 "tag_name": "v0.9.0",
                 "body": "Melhorias gerais",
                 "html_url": "https://github.com/example-user/GalleryGrabber/releases/tag/v0.9.0",
+                "assets": [
+                    {
+                        "name": "GalleryGrabber-x86_64.AppImage",
+                        "browser_download_url": "https://github.com/example-user/GalleryGrabber/releases/download/v0.9.0/GalleryGrabber-x86_64.AppImage",
+                    },
+                    {
+                        "name": "GalleryGrabber-windows-x86_64.zip",
+                        "browser_download_url": "https://github.com/example-user/GalleryGrabber/releases/download/v0.9.0/GalleryGrabber-windows-x86_64.zip",
+                    },
+                ],
             }).encode("utf-8")
         ),
     )
+    import sys
+    monkeypatch.setattr(sys, "platform", "linux")
     info = check_for_updates("example-user/GalleryGrabber", current_version="0.1.0")
     assert info.available is True
     assert info.latest_version == "v0.9.0"
     assert info.error == ""
+    assert info.asset_name == "GalleryGrabber-x86_64.AppImage"
+    assert info.asset_url.endswith(".AppImage")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    win_info = check_for_updates("example-user/GalleryGrabber", current_version="0.1.0")
+    assert win_info.asset_name == "GalleryGrabber-windows-x86_64.zip"
+    assert win_info.asset_url.endswith(".zip")
+
+    # AppConfig.update_repo resolves from read_build_meta() when settings/env/.env are empty
+    monkeypatch.delenv("GALLERYGRABBER_UPDATE_REPO", raising=False)
+    monkeypatch.setattr("gallery_grabber.core.config._read_dotenv_var", lambda _k: "")
+    monkeypatch.setattr(
+        "gallery_grabber.core.config.read_build_meta",
+        lambda: {"update_repo": "meta-user/GalleryGrabber", "version": "0.1.2"},
+    )
+    cfg_meta = AppConfig(tmp_path / "cfg_meta.json")
+    assert cfg_meta.update_repo == "meta-user/GalleryGrabber"
 
     same_info = check_for_updates("example-user/GalleryGrabber", current_version="0.9.0")
     assert same_info.available is False
@@ -349,6 +378,29 @@ def test_multicol_view_multiselect_delete_viewer_prefetch_and_shortcuts_dialog(q
     assert not hasattr(sdlg, "edit_update_repo")
     assert hasattr(sdlg, "lbl_update_repo_info")
     assert "octo-org/GalleryGrabber" in sdlg.lbl_update_repo_info.text()
+
+    # In frozen/non-git mode, available update offers direct browser download of matching asset
+    from gallery_grabber.core.updater import UpdateInfo
+
+    monkeypatch.setattr("gallery_grabber.ui.settings_dialog.is_git_checkout", lambda: False)
+    opened_urls = []
+    monkeypatch.setattr(QtGui.QDesktopServices, "openUrl", staticmethod(lambda url: opened_urls.append(url.toString()) or True))
+    asset_url = "https://github.com/octo-org/GalleryGrabber/releases/download/v0.9.0/GalleryGrabber-x86_64.AppImage"
+    sdlg._on_update_check_completed(
+        UpdateInfo(
+            available=True,
+            current_version="0.1.0",
+            latest_version="v0.9.0",
+            release_notes="",
+            release_url="https://github.com/octo-org/GalleryGrabber/releases/tag/v0.9.0",
+            asset_url=asset_url,
+            asset_name="GalleryGrabber-x86_64.AppImage",
+        )
+    )
+    assert sdlg.btn_apply_update.isHidden() is False
+    assert sdlg.btn_apply_update.text() == "Baixar Nova Versão"
+    sdlg._on_apply_update_clicked()
+    assert opened_urls == [asset_url]
     sdlg.close()
 
 

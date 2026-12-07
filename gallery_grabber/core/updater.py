@@ -36,6 +36,44 @@ class UpdateInfo:
     release_notes: str
     release_url: str
     error: str = ""
+    asset_url: str = ""
+    asset_name: str = ""
+
+
+def is_git_checkout(app_root: Path | None = None) -> bool:
+    """Returns True only when running from an unfrozen git working copy."""
+    if getattr(sys, "frozen", False):
+        return False
+    root = Path(app_root) if app_root is not None else Path(__file__).resolve().parents[2]
+    return (root / ".git").exists()
+
+
+def _select_platform_asset(assets: list) -> tuple[str, str]:
+    """Selects matching downloadable release asset URL and filename for current OS."""
+    if not isinstance(assets, list):
+        return "", ""
+    valid_assets: list[tuple[str, str]] = []
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        url = str(asset.get("browser_download_url") or "").strip()
+        name = str(asset.get("name") or "").strip()
+        if url.startswith("https://github.com/") and name:
+            valid_assets.append((url, name))
+
+    if sys.platform == "win32":
+        for url, name in valid_assets:
+            low = name.lower()
+            if low.endswith(".zip") and "windows" in low:
+                return url, name
+        for url, name in valid_assets:
+            if name.lower().endswith(".zip"):
+                return url, name
+    else:
+        for url, name in valid_assets:
+            if name.lower().endswith(".appimage"):
+                return url, name
+    return "", ""
 
 
 def parse_semver(version_str: str) -> tuple[int, ...]:
@@ -207,6 +245,7 @@ def check_for_updates(
         )
 
     available = parse_semver(latest_tag) > parse_semver(current_version)
+    asset_url, asset_name = _select_platform_asset(payload.get("assets") or [])
     return UpdateInfo(
         available=available,
         current_version=current_version,
@@ -214,6 +253,8 @@ def check_for_updates(
         release_notes=str(payload.get("body") or "").strip(),
         release_url=str(payload.get("html_url") or f"https://github.com/{clean_repo}/releases"),
         error="",
+        asset_url=asset_url,
+        asset_name=asset_name,
     )
 
 

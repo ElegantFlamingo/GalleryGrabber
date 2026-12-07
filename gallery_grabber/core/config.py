@@ -5,6 +5,7 @@ Global application settings for GalleryGrabber.
 from pathlib import Path
 import json
 import os
+import sys
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "gallerygrabber"
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
@@ -34,6 +35,24 @@ DEFAULT_SETTINGS = {
     "auto_check_updates": True,
     "update_repo": "",
 }
+
+
+def read_build_meta() -> dict:
+    """Reads optional CI-injected build_meta.json (from PyInstaller bundle or repo root)."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if getattr(sys, "frozen", False) and meipass:
+        candidates.append(Path(meipass) / "build_meta.json")
+    candidates.append(Path(__file__).resolve().parents[2] / "build_meta.json")
+    for path in candidates:
+        try:
+            if path.is_file():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
 
 
 def _read_dotenv_var(key: str) -> str:
@@ -349,6 +368,9 @@ class AppConfig:
         dotenv_val = _read_dotenv_var("GALLERYGRABBER_UPDATE_REPO")
         if dotenv_val:
             return dotenv_val
+        meta_repo = str(read_build_meta().get("update_repo") or "").strip()
+        if meta_repo:
+            return meta_repo
         from gallery_grabber.core.updater import detect_github_repo_from_git
         return detect_github_repo_from_git()
 
