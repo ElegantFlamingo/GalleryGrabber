@@ -1993,7 +1993,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         items = collect_slideshow_items(folders=target_folders, order="current")
         self.add_items_to_basket(items)
 
-    def select_folder_card(self, folder: Optional[GalleryFolder]) -> None:
+    def select_folder_card(self, folder: GalleryFolder | None) -> None:
         if folder is None:
             self.selected_folder_paths.clear()
             self._last_clicked_folder_path = None
