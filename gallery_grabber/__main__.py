@@ -2,6 +2,7 @@
 GalleryGrabber - Application Entry Point.
 """
 
+from pathlib import Path
 import sys
 import os
 from PySide6 import QtWidgets, QtCore, QtGui
@@ -11,7 +12,14 @@ from gallery_grabber.core.config import AppConfig
 
 
 def _configure_qt_environment() -> None:
-    """Ensure PySide6 bundled Qt plugins (e.g. QtMultimedia FFmpeg) are found in isolated environments."""
+    """Ensure bundled executables and Qt plugins are discoverable at runtime."""
+    if getattr(sys, "frozen", False):
+        exe_dir = str(Path(sys.executable).resolve().parent)
+        cur_path = os.environ.get("PATH", "")
+        parts = cur_path.split(os.pathsep) if cur_path else []
+        if exe_dir not in parts:
+            os.environ["PATH"] = f"{exe_dir}{os.pathsep}{cur_path}" if cur_path else exe_dir
+
     base = os.path.expanduser("~/.cache/uv/archive-v0")
     if os.path.isdir(base):
         for d in os.listdir(base):

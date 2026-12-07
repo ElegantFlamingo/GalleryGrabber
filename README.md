@@ -22,6 +22,12 @@ chmod +x GalleryGrabber-x86_64.AppImage
 
 *(All dependencies, including `ffmpeg` and `ffprobe`, are bundled inside the AppImage — no extra installation needed.)*
 
+## Download (Windows ZIP)
+1. Download `GalleryGrabber-windows-x86_64.zip` from **Releases**.
+2. Extract the archive and open `GalleryGrabber\GalleryGrabber.exe`.
+
+*(All dependencies, including `ffmpeg.exe` and `ffprobe.exe`, are bundled inside the folder.)*
+
 ## Run from Source
 Requires Python 3.11+ (and optional `ffmpeg` in `PATH`):
 
