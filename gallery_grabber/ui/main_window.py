@@ -31,6 +31,7 @@ from gallery_grabber.ui.new_folder import NewFolderDialog
 from gallery_grabber.ui.folder_view import FolderExplorerWidget
 from gallery_grabber.ui.inspector import InspectorPanel, format_bytes
 from gallery_grabber.ui.media_viewer import MediaViewerDialog
+from gallery_grabber.ui.changelog_dialog import ChangelogDialog
 from gallery_grabber.ui.shortcuts_dialog import ShortcutsDialog
 from gallery_grabber.core.downloader import GalleryDLDownloader
 from gallery_grabber.core.import_worker import (
@@ -265,6 +266,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.load_galleries()
         else:
             QtCore.QTimer.singleShot(0, self.check_first_boot)
+
+        if self.config.pending_changelog and not os.environ.get("PYTEST_CURRENT_TEST"):
+            QtCore.QTimer.singleShot(350, self._show_pending_changelog_if_any)
 
         if (
             self.config.auto_check_updates
@@ -1021,6 +1025,20 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_shortcuts_dialog(self) -> None:
         dlg = ShortcutsDialog(parent=self)
         dlg.exec()
+
+    def _show_pending_changelog_if_any(self) -> bool:
+        payload = self.config.pending_changelog
+        if not isinstance(payload, dict):
+            return False
+        self.config.pending_changelog = None
+        dlg = ChangelogDialog(
+            version=str(payload.get("version") or __version__),
+            notes=str(payload.get("notes") or ""),
+            release_url=str(payload.get("release_url") or ""),
+            parent=self,
+        )
+        dlg.exec()
+        return True
 
     def _check_updates_on_startup(self) -> None:
         repo = self.config.update_repo

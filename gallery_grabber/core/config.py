@@ -34,6 +34,7 @@ DEFAULT_SETTINGS = {
     "use_trash": True,
     "auto_check_updates": True,
     "update_repo": "",
+    "pending_changelog": None,
 }
 
 
@@ -385,6 +386,32 @@ class AppConfig:
         if env_val:
             return env_val
         return _read_dotenv_var("GITHUB_TOKEN")
+
+    @property
+    def pending_changelog(self) -> dict | None:
+        raw = self.data.get("pending_changelog")
+        if not isinstance(raw, dict):
+            return None
+        ver = str(raw.get("version") or "").strip()
+        if not ver:
+            return None
+        return {
+            "version": ver,
+            "notes": str(raw.get("notes") or "").strip(),
+            "release_url": str(raw.get("release_url") or "").strip(),
+        }
+
+    @pending_changelog.setter
+    def pending_changelog(self, value: dict | None) -> None:
+        if not isinstance(value, dict) or not str(value.get("version") or "").strip():
+            self.data["pending_changelog"] = None
+        else:
+            self.data["pending_changelog"] = {
+                "version": str(value.get("version") or "").strip(),
+                "notes": str(value.get("notes") or "").strip(),
+                "release_url": str(value.get("release_url") or "").strip(),
+            }
+        self.save()
 
     @property
     def last_cookie_browser(self) -> dict | None:

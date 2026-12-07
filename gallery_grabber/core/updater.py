@@ -7,17 +7,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import ssl
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
+import zipfile
 
 from PySide6 import QtCore
 
 from gallery_grabber import __version__
+from gallery_grabber.core.security import validate_path_containment
 
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -361,3 +366,252 @@ class UpdateApplyWorker(QtCore.QThread):
     def run(self) -> None:
         ok, msg = apply_git_update(self._app_root)
         self.completed.emit(ok, msg)
+
+
+def download_release_asset(
+    asset_url: str,
+    dest_path: Path,
+    token: str = "",
+    on_progress=None,
+    cancel_check=None,
+    timeout: float = 30.0,
+) -> Path:
+    """Streams a GitHub release asset to `dest_path` safely via a `.part` temp file."""
+    clean_url = str(asset_url or "").strip()
+    if not clean_url.startswith("https://github.com/"):
+        raise ValueError("URL de download inválida: somente https://github.com/ é permitido.")
+
+    target = Path(dest_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part_path = target.with_name(target.name + ".part")
+
+    headers = {
+        "Accept": "application/octet-stream",
+        "User-Agent": f"GalleryGrabber/{__version__}",
+    }
+    clean_token = str(token or "").strip()
+    if clean_token:
+        headers["Authorization"] = f"Bearer {clean_token}"
+    req = urllib.request.Request(clean_url, headers=headers)
+
+    downloaded = 0
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
+            try:
+                total_hdr = resp.headers.get("Content-Length") if resp.headers else None
+                total_bytes = int(total_hdr) if total_hdr else 0
+            except (TypeError, ValueError):
+                total_bytes = 0
+
+            with open(part_path, "wb") as out:
+                while True:
+                    if cancel_check is not None and cancel_check():
+                        raise InterruptedError("Atualização cancelada pelo usuário.")
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    downloaded += len(chunk)
+                    if on_progress is not None:
+                        on_progress(downloaded, total_bytes)
+
+        if cancel_check is not None and cancel_check():
+            raise InterruptedError("Atualização cancelada pelo usuário.")
+
+        os.replace(part_path, target)
+        return target
+    except Exception:
+        part_path.unlink(missing_ok=True)
+        raise
+
+
+def _safe_extract_zip(zip_path: Path, target_dir: Path) -> Path:
+    """Extracts a release ZIP while rejecting zip-slip traversal paths."""
+    root = Path(target_dir).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            member_name = info.filename
+            if not member_name or member_name.endswith("/"):
+                if member_name:
+                    dir_dest = validate_path_containment(root / member_name, root)
+                    dir_dest.mkdir(parents=True, exist_ok=True)
+                continue
+            dest = validate_path_containment(root / member_name, root)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, open(dest, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+    for exe_cand in root.rglob("GalleryGrabber.exe"):
+        if exe_cand.is_file():
+            return exe_cand.parent
+    return root
+
+
+def _write_windows_update_script(
+    source_dir: Path,
+    install_dir: Path,
+    exe_path: Path,
+    pid: int,
+    staging_root: Path,
+) -> Path:
+    """Creates a helper .bat script to swap frozen Windows files once the app exits."""
+    script_path = staging_root / "apply_update.bat"
+    script_content = (
+        "@echo off\r\n"
+        "setlocal\r\n"
+        "set /a count=0\r\n"
+        ":waitloop\r\n"
+        f'tasklist /FI "PID eq {int(pid)}" 2>NUL | find /I "{int(pid)}" >NUL\r\n'
+        "if not errorlevel 1 (\r\n"
+        "    set /a count+=1\r\n"
+        "    if %count% LSS 20 (\r\n"
+        "        timeout /t 1 /nobreak >nul\r\n"
+        "        goto waitloop\r\n"
+        "    )\r\n"
+        ")\r\n"
+        f'robocopy "{source_dir}" "{install_dir}" /E /IS /IT /R:5 /W:1 >nul\r\n'
+        f'start "" "{exe_path}"\r\n'
+        f'start /b "" cmd /c "timeout /t 2 /nobreak >nul & rmdir /S /Q ""{staging_root}"""\r\n'
+    )
+    script_path.write_text(script_content, encoding="utf-8")
+    return script_path
+
+
+def install_update(
+    info: UpdateInfo,
+    token: str = "",
+    on_progress=None,
+    cancel_check=None,
+    app_root: Path | None = None,
+) -> tuple[bool, str, dict | None]:
+    """
+    Downloads and installs an update in-app (git pull, Linux AppImage atomic replace,
+    or staged Windows ZIP swap on restart).
+    """
+    def _emit(done: int, total: int, text: str) -> None:
+        if on_progress is not None:
+            on_progress(done, total, text)
+
+    if is_git_checkout(app_root):
+        _emit(0, 0, "Atualizando repositório via git pull --ff-only...")
+        ok, msg = apply_git_update(app_root)
+        restart_info = {"kind": "git", "cmd": [sys.executable, "-m", "gallery_grabber"]} if ok else None
+        return ok, msg, restart_info
+
+    asset_url = str(getattr(info, "asset_url", "") or "").strip()
+    if not asset_url.startswith("https://github.com/"):
+        return False, "Arquivo de atualização não encontrado nesta release.", None
+
+    # Linux AppImage self-update
+    appimage_env = str(os.environ.get("APPIMAGE") or "").strip()
+    if appimage_env and Path(appimage_env).is_file():
+        current_appimage = Path(appimage_env)
+        staged = current_appimage.with_name(current_appimage.name + ".new")
+        try:
+            _emit(0, 0, f"Baixando {info.asset_name or 'AppImage'}...")
+            download_release_asset(
+                asset_url,
+                staged,
+                token=token,
+                on_progress=lambda d, t: _emit(d, t, "Baixando atualização..."),
+                cancel_check=cancel_check,
+            )
+            os.chmod(staged, 0o755)
+            os.replace(staged, current_appimage)
+            return True, "Atualização instalada com sucesso!", {"kind": "appimage", "cmd": [str(current_appimage)]}
+        except InterruptedError as exc:
+            staged.unlink(missing_ok=True)
+            return False, str(exc), None
+        except Exception as exc:
+            staged.unlink(missing_ok=True)
+            return False, f"Falha ao instalar AppImage: {exc}", None
+
+    # Windows frozen self-update via staging ZIP + apply_update.bat
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        staging_root = Path(tempfile.gettempdir()) / f"GalleryGrabber_update_{os.getpid()}"
+        try:
+            shutil.rmtree(staging_root, ignore_errors=True)
+            staging_root.mkdir(parents=True, exist_ok=True)
+            zip_dest = staging_root / (info.asset_name or "update.zip")
+            _emit(0, 0, f"Baixando {info.asset_name or 'atualização'}...")
+            download_release_asset(
+                asset_url,
+                zip_dest,
+                token=token,
+                on_progress=lambda d, t: _emit(d, t, "Baixando atualização..."),
+                cancel_check=cancel_check,
+            )
+            _emit(0, 0, "Extraindo arquivos da atualização...")
+            extract_dir = staging_root / "extracted"
+            source_dir = _safe_extract_zip(zip_dest, extract_dir)
+            exe_path = Path(sys.executable).resolve()
+            script_path = _write_windows_update_script(
+                source_dir=source_dir,
+                install_dir=exe_path.parent,
+                exe_path=exe_path,
+                pid=os.getpid(),
+                staging_root=staging_root,
+            )
+            return (
+                True,
+                "Atualização pronta para instalar ao reiniciar!",
+                {"kind": "windows_script", "script": str(script_path)},
+            )
+        except InterruptedError as exc:
+            shutil.rmtree(staging_root, ignore_ok=True) if False else shutil.rmtree(staging_root, ignore_errors=True)
+            return False, str(exc), None
+        except Exception as exc:
+            shutil.rmtree(staging_root, ignore_errors=True)
+            return False, f"Falha ao preparar atualização no Windows: {exc}", None
+
+    return False, "Não foi possível instalar automaticamente neste formato. Baixe pela página da Release.", None
+
+
+def trigger_app_restart(restart_info: dict | None) -> bool:
+    """Launches the newly updated application instance (or Windows swap helper)."""
+    if not isinstance(restart_info, dict):
+        return False
+    kind = restart_info.get("kind")
+    try:
+        if kind == "windows_script":
+            script = str(restart_info.get("script") or "").strip()
+            if not script:
+                return False
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            subprocess.Popen(["cmd.exe", "/c", script], creationflags=flags, close_fds=True)
+            return True
+        cmd = restart_info.get("cmd")
+        if isinstance(cmd, list) and cmd:
+            subprocess.Popen(cmd, start_new_session=True, close_fds=True, **_no_window_kwargs())
+            return True
+    except Exception:
+        return False
+    return False
+
+
+class UpdateInstallWorker(QtCore.QThread):
+    """Downloads and prepares/installs the release update off the UI thread."""
+
+    progress = QtCore.Signal(int, int, str)
+    completed = QtCore.Signal(bool, str, object)
+
+    def __init__(self, info: UpdateInfo, token: str = "", app_root: Path | None = None, parent=None):
+        super().__init__(parent)
+        self._info = info
+        self._token = token
+        self._app_root = app_root
+        self._cancelled = False
+
+    def request_cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        ok, msg, restart_info = install_update(
+            self._info,
+            token=self._token,
+            on_progress=lambda d, t, txt: self.progress.emit(int(d), int(t), str(txt)),
+            cancel_check=lambda: self._cancelled,
+            app_root=self._app_root,
+        )
+        self.completed.emit(ok, msg, restart_info)

@@ -384,28 +384,45 @@ def test_multicol_view_multiselect_delete_viewer_prefetch_and_shortcuts_dialog(q
     assert hasattr(sdlg, "lbl_update_repo_info")
     assert "octo-org/GalleryGrabber" in sdlg.lbl_update_repo_info.text()
 
-    # In frozen/non-git mode, available update offers direct browser download of matching asset
+    # In frozen/non-git mode, available update shows unified in-app button & progress/changelog flow
     from gallery_grabber.core.updater import UpdateInfo
 
     monkeypatch.setattr("gallery_grabber.ui.settings_dialog.is_git_checkout", lambda: False)
-    opened_urls = []
-    monkeypatch.setattr(QtGui.QDesktopServices, "openUrl", staticmethod(lambda url: opened_urls.append(url.toString()) or True))
     asset_url = "https://github.com/octo-org/GalleryGrabber/releases/download/v0.9.0/GalleryGrabber-x86_64.AppImage"
     sdlg._on_update_check_completed(
         UpdateInfo(
             available=True,
             current_version="0.1.0",
             latest_version="v0.9.0",
-            release_notes="",
+            release_notes="- Novo auto-update integrado",
             release_url="https://github.com/octo-org/GalleryGrabber/releases/tag/v0.9.0",
             asset_url=asset_url,
             asset_name="GalleryGrabber-x86_64.AppImage",
         )
     )
     assert sdlg.btn_apply_update.isHidden() is False
-    assert sdlg.btn_apply_update.text() == "Baixar Nova Versão"
-    sdlg._on_apply_update_clicked()
-    assert opened_urls == [asset_url]
+    assert sdlg.btn_apply_update.text() == "Atualizar Agora"
+    assert hasattr(sdlg, "update_progress_bar")
+    assert hasattr(sdlg, "btn_cancel_update")
+
+    sdlg._on_update_install_progress(5 * 1024 * 1024, 10 * 1024 * 1024, "Baixando...")
+    assert sdlg.update_progress_bar.value() == 50
+
+    restarted_with = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox,
+        "question",
+        staticmethod(lambda *a, **kw: QtWidgets.QMessageBox.StandardButton.Yes),
+    )
+    monkeypatch.setattr(
+        "gallery_grabber.ui.settings_dialog.trigger_app_restart",
+        lambda info: restarted_with.append(info) or True,
+    )
+    monkeypatch.setattr(QtWidgets.QApplication.instance(), "quit", lambda: None)
+    sdlg._on_update_install_completed(True, "Atualizado!", {"kind": "appimage", "cmd": ["/tmp/app"]})
+    assert cfg.pending_changelog["version"] == "v0.9.0"
+    assert "auto-update" in cfg.pending_changelog["notes"]
+    assert restarted_with == [{"kind": "appimage", "cmd": ["/tmp/app"]}]
     sdlg.close()
 
 
@@ -452,3 +469,94 @@ def test_windows_no_window_clipboard_sync_and_batch_delete(qapp, tmp_path, monke
     for it in items:
         row = folder.db.get_item_by_key(it["archive_key"])
         assert row["status"] == "IGNORED_OR_DELETED"
+
+
+def test_self_update_download_zip_appimage_and_changelog(qapp, tmp_path, monkeypatch):
+    import zipfile
+    from gallery_grabber.core.updater import (
+        UpdateInfo,
+        _safe_extract_zip,
+        download_release_asset,
+        install_update,
+    )
+    from gallery_grabber.ui.changelog_dialog import ChangelogDialog
+
+    # 1. Rejects non-GitHub asset URLs
+    with pytest.raises(ValueError):
+        download_release_asset("https://evil.example.com/payload.zip", tmp_path / "x.zip")
+
+    # 2. Streaming download with progress + atomic replace of AppImage
+    payload_bytes = b"NEW_APPIMAGE_BINARY_DATA" * 100
+
+    class _StreamResp(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.headers = {"Content-Length": str(len(data))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda req, timeout=30.0, context=None: _StreamResp(payload_bytes),
+    )
+
+    progress_events = []
+    fake_appimage = tmp_path / "GalleryGrabber-x86_64.AppImage"
+    fake_appimage.write_bytes(b"OLD_BINARY")
+    monkeypatch.setattr("gallery_grabber.core.updater.is_git_checkout", lambda _r=None: False)
+    monkeypatch.setenv("APPIMAGE", str(fake_appimage))
+
+    ok, msg, restart_info = install_update(
+        UpdateInfo(
+            available=True,
+            current_version="0.1.0",
+            latest_version="v0.1.2",
+            release_notes="- Nova atualização",
+            release_url="https://github.com/example-user/GalleryGrabber/releases/tag/v0.1.2",
+            asset_url="https://github.com/example-user/GalleryGrabber/releases/download/v0.1.2/GalleryGrabber-x86_64.AppImage",
+            asset_name="GalleryGrabber-x86_64.AppImage",
+        ),
+        on_progress=lambda d, t, s: progress_events.append((d, t, s)),
+    )
+    assert ok is True
+    assert fake_appimage.read_bytes() == payload_bytes
+    assert restart_info == {"kind": "appimage", "cmd": [str(fake_appimage)]}
+    assert any(d == len(payload_bytes) for d, _t, _s in progress_events)
+
+    # 3. _safe_extract_zip blocks zip-slip and extracts valid Windows bundle
+    evil_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil_zip, "w") as zf:
+        zf.writestr("../escape.txt", "bad")
+    with pytest.raises(PermissionError):
+        _safe_extract_zip(evil_zip, tmp_path / "evil_out")
+
+    good_zip = tmp_path / "win.zip"
+    with zipfile.ZipFile(good_zip, "w") as zf:
+        zf.writestr("GalleryGrabber/GalleryGrabber.exe", "MZ_FAKE")
+    extracted_dir = _safe_extract_zip(good_zip, tmp_path / "win_out")
+    assert (extracted_dir / "GalleryGrabber.exe").is_file()
+
+    # 4. AppConfig.pending_changelog persistence & ChangelogDialog rendering
+    cfg = AppConfig(tmp_path / "cl_cfg.json")
+    cfg.pending_changelog = {
+        "version": "v0.1.2",
+        "notes": "### Changes\n- Self-update in app",
+        "release_url": "https://github.com/example-user/GalleryGrabber/releases/tag/v0.1.2",
+    }
+    reloaded = AppConfig(tmp_path / "cl_cfg.json")
+    assert reloaded.pending_changelog["version"] == "v0.1.2"
+
+    cl_dlg = ChangelogDialog(
+        version=reloaded.pending_changelog["version"],
+        notes=reloaded.pending_changelog["notes"],
+        release_url=reloaded.pending_changelog["release_url"],
+    )
+    assert "Self-update in app" in cl_dlg.notes_browser.toPlainText()
+    assert hasattr(cl_dlg, "btn_open_release")
+    cl_dlg.close()
+    reloaded.pending_changelog = None
+    assert reloaded.pending_changelog is None

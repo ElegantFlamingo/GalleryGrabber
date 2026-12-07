@@ -20,7 +20,9 @@ from gallery_grabber.core.thumbnails import cleanup_orphan_thumbnails
 from gallery_grabber.core.updater import (
     UpdateApplyWorker,
     UpdateCheckWorker,
+    UpdateInstallWorker,
     is_git_checkout,
+    trigger_app_restart,
     validate_github_repo,
 )
 from gallery_grabber.core.auth import (
@@ -275,7 +277,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self._favicon_workers: list[_FaviconFetchWorker] = []
         self._pixiv_workers: list[_PixivExchangeWorker] = []
         self._update_check_worker: UpdateCheckWorker | None = None
-        self._update_apply_worker: UpdateApplyWorker | None = None
+        self._update_apply_worker: UpdateInstallWorker | UpdateApplyWorker | None = None
         self._last_update_info = None
         self._pixiv_code_verifier: str = ""
         self._closing = False
@@ -842,15 +844,29 @@ class SettingsDialog(QtWidgets.QDialog):
         self.btn_check_updates.clicked.connect(self._on_check_updates_clicked)
         upd_btn_row.addWidget(self.btn_check_updates)
 
-        self.btn_apply_update = QtWidgets.QPushButton("Atualizar Agora (git pull)", upd_box)
+        self.btn_apply_update = QtWidgets.QPushButton("Atualizar Agora", upd_box)
         self.btn_apply_update.setObjectName("primaryButton")
         self.btn_apply_update.setIcon(get_icon("download", color="#FFFFFF"))
         self.btn_apply_update.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_apply_update.setVisible(False)
         self.btn_apply_update.clicked.connect(self._on_apply_update_clicked)
         upd_btn_row.addWidget(self.btn_apply_update)
+
+        self.btn_cancel_update = QtWidgets.QPushButton("Cancelar", upd_box)
+        self.btn_cancel_update.setObjectName("ghostButton")
+        self.btn_cancel_update.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_cancel_update.setVisible(False)
+        self.btn_cancel_update.clicked.connect(self._on_cancel_update_clicked)
+        upd_btn_row.addWidget(self.btn_cancel_update)
         upd_btn_row.addStretch()
         ul.addLayout(upd_btn_row)
+
+        self.update_progress_bar = QtWidgets.QProgressBar(upd_box)
+        self.update_progress_bar.setRange(0, 100)
+        self.update_progress_bar.setValue(0)
+        self.update_progress_bar.setTextVisible(True)
+        self.update_progress_bar.setVisible(False)
+        ul.addWidget(self.update_progress_bar)
 
         self.lbl_update_status = QtWidgets.QLabel("", upd_box)
         self.lbl_update_status.setWordWrap(True)
@@ -927,9 +943,7 @@ class SettingsDialog(QtWidgets.QDialog):
                 "statusSuccess",
                 f"Nova versão disponível: {info.latest_version} (atual: v{info.current_version}).",
             )
-            self.btn_apply_update.setText(
-                "Atualizar Agora (git pull)" if is_git_checkout() else "Baixar Nova Versão"
-            )
+            self.btn_apply_update.setText("Atualizar Agora")
             self.btn_apply_update.setVisible(True)
         else:
             self.btn_apply_update.setVisible(False)
@@ -940,33 +954,105 @@ class SettingsDialog(QtWidgets.QDialog):
             )
 
     def _on_apply_update_clicked(self) -> None:
-        if not is_git_checkout():
-            info = self._last_update_info
-            target_url = str(getattr(info, "asset_url", "") or getattr(info, "release_url", "") or "").strip()
-            self.lbl_update_status.setVisible(True)
-            if target_url.startswith("https://github.com/"):
-                QtGui.QDesktopServices.openUrl(QtCore.QUrl(target_url))
-                _set_status_label(
-                    self.lbl_update_status,
-                    "statusSuccess",
-                    "Download da nova versão aberto no navegador!",
-                )
+        info = self._last_update_info
+        if info is None:
+            return
+        self.btn_apply_update.setEnabled(False)
+        self.btn_check_updates.setEnabled(False)
+        self.btn_cancel_update.setVisible(not is_git_checkout())
+        self.update_progress_bar.setRange(0, 0)
+        self.update_progress_bar.setVisible(True)
+        self.lbl_update_status.setVisible(True)
+        _set_status_label(self.lbl_update_status, "statusInfo", "Iniciando atualização...")
+
+        worker = UpdateInstallWorker(
+            info,
+            token=self.config.github_token,
+            parent=self,
+        )
+        worker.progress.connect(self._on_update_install_progress)
+        worker.completed.connect(self._on_update_install_completed)
+        self._update_apply_worker = worker
+        worker.start()
+
+    def _on_cancel_update_clicked(self) -> None:
+        worker = self._update_apply_worker
+        if worker is not None and hasattr(worker, "request_cancel"):
+            worker.request_cancel()
+            self.btn_cancel_update.setEnabled(False)
+            _set_status_label(self.lbl_update_status, "statusInfo", "Cancelando atualização...")
+
+    @QtCore.Slot(int, int, str)
+    def _on_update_install_progress(self, done: int, total: int, status_text: str) -> None:
+        if self._closing:
+            return
+        self.lbl_update_status.setVisible(True)
+        self.update_progress_bar.setVisible(True)
+        if total > 0:
+            pct = max(0, min(100, int(done * 100 / total)))
+            self.update_progress_bar.setRange(0, 100)
+            self.update_progress_bar.setValue(pct)
+            done_mb = done / (1024 * 1024)
+            total_mb = total / (1024 * 1024)
+            _set_status_label(
+                self.lbl_update_status,
+                "statusInfo",
+                f"{status_text} {done_mb:.1f} / {total_mb:.1f} MB ({pct}%)",
+            )
+        else:
+            self.update_progress_bar.setRange(0, 0)
+            _set_status_label(self.lbl_update_status, "statusInfo", status_text)
+
+    @QtCore.Slot(bool, str, object)
+    def _on_update_install_completed(self, ok: bool, message: str, restart_info) -> None:
+        self._update_apply_worker = None
+        if self._closing:
+            return
+        self.btn_cancel_update.setVisible(False)
+        self.btn_cancel_update.setEnabled(True)
+        self.btn_check_updates.setEnabled(True)
+        self.lbl_update_status.setVisible(True)
+        if not ok:
+            self.update_progress_bar.setVisible(False)
+            self.btn_apply_update.setEnabled(True)
+            _set_status_label(self.lbl_update_status, "statusError", message)
+            return
+
+        self.update_progress_bar.setRange(0, 100)
+        self.update_progress_bar.setValue(100)
+        _set_status_label(self.lbl_update_status, "statusSuccess", message)
+
+        info = self._last_update_info
+        if info is not None and info.latest_version:
+            self.config.pending_changelog = {
+                "version": info.latest_version,
+                "notes": info.release_notes,
+                "release_url": info.release_url,
+            }
+
+        ans = QtWidgets.QMessageBox.question(
+            self,
+            "Atualização Concluída",
+            f"{message}\n\nDeseja reiniciar o GalleryGrabber agora para abrir na nova versão?",
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            QtWidgets.QMessageBox.StandardButton.Yes,
+        )
+        if ans == QtWidgets.QMessageBox.StandardButton.Yes:
+            if trigger_app_restart(restart_info):
+                parent = self.parent()
+                self.accept()
+                if parent is not None and hasattr(parent, "quit_application"):
+                    parent.quit_application()
+                else:
+                    app = QtWidgets.QApplication.instance()
+                    if app is not None:
+                        app.quit()
             else:
                 _set_status_label(
                     self.lbl_update_status,
-                    "statusError",
-                    "Link de download da release indisponível.",
+                    "statusWarning",
+                    "Atualização instalada. Feche e abra o aplicativo manualmente para concluir.",
                 )
-            return
-
-        self.btn_apply_update.setEnabled(False)
-        self.btn_check_updates.setEnabled(False)
-        self.lbl_update_status.setVisible(True)
-        _set_status_label(self.lbl_update_status, "statusInfo", "Baixando atualização via git pull --ff-only...")
-        worker = UpdateApplyWorker(parent=self)
-        worker.completed.connect(self._on_update_apply_completed)
-        self._update_apply_worker = worker
-        worker.start()
 
     @QtCore.Slot(bool, str)
     def _on_update_apply_completed(self, ok: bool, message: str) -> None:
@@ -1417,4 +1503,6 @@ class SettingsDialog(QtWidgets.QDialog):
             r.mark_closing()
         for w in (self._update_check_worker, self._update_apply_worker):
             if w is not None and w.isRunning():
+                if hasattr(w, "request_cancel"):
+                    w.request_cancel()
                 w.wait(500)
