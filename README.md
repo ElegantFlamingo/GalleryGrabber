@@ -20,7 +20,7 @@ chmod +x GalleryGrabber-x86_64.AppImage
 ./GalleryGrabber-x86_64.AppImage
 ```
 
-*(Optional: install `ffmpeg` on your system for video thumbnail extraction.)*
+*(All dependencies, including `ffmpeg` and `ffprobe`, are bundled inside the AppImage — no extra installation needed.)*
 
 ## Run from Source
 Requires Python 3.11+ (and optional `ffmpeg` in `PATH`):

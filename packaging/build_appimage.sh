@@ -33,12 +33,21 @@ fi
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 cp -a "$DIST_DIR/GalleryGrabber/." "$APPDIR/usr/bin/"
+if [ -n "${FFMPEG_BIN:-}" ] && [ -x "$FFMPEG_BIN" ]; then
+    cp "$FFMPEG_BIN" "$APPDIR/usr/bin/ffmpeg"
+    chmod +x "$APPDIR/usr/bin/ffmpeg"
+fi
+if [ -n "${FFPROBE_BIN:-}" ] && [ -x "$FFPROBE_BIN" ]; then
+    cp "$FFPROBE_BIN" "$APPDIR/usr/bin/ffprobe"
+    chmod +x "$APPDIR/usr/bin/ffprobe"
+fi
 cp "$SCRIPT_DIR/gallerygrabber.svg" "$APPDIR/gallerygrabber.svg"
 cp "$SCRIPT_DIR/gallerygrabber.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/gallerygrabber.svg"
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/bash
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+export PATH="$SELF_DIR/usr/bin:$PATH"
 exec "$SELF_DIR/usr/bin/GalleryGrabber" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"

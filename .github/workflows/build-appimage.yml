@@ -31,7 +31,8 @@ jobs:
             libxkbcommon-x11-0 \
             libdbus-1-3 \
             libxcb-cursor0 \
-            file
+            file \
+            xz-utils
 
       - name: Install Python dependencies and PyInstaller
         run: |
@@ -44,9 +45,21 @@ jobs:
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x /tmp/appimagetool
 
+      - name: Download static ffmpeg
+        run: |
+          mkdir -p /tmp/ffmpeg-static
+          curl -fsSL -o /tmp/ffmpeg.tar.xz \
+            https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          tar -xJf /tmp/ffmpeg.tar.xz --strip-components=2 -C /tmp/ffmpeg-static --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
+          chmod +x /tmp/ffmpeg-static/ffmpeg /tmp/ffmpeg-static/ffprobe
+
       - name: Build AppImage
         run: |
-          APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGE_TOOL=/tmp/appimagetool bash packaging/build_appimage.sh
+          APPIMAGE_EXTRACT_AND_RUN=1 \
+            APPIMAGE_TOOL=/tmp/appimagetool \
+            FFMPEG_BIN=/tmp/ffmpeg-static/ffmpeg \
+            FFPROBE_BIN=/tmp/ffmpeg-static/ffprobe \
+            bash packaging/build_appimage.sh
 
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4
