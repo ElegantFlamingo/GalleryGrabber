@@ -22,13 +22,15 @@ from gallery_grabber.core.gdl_bootstrap import (
     GG_TAGS_PREFIX,
     expand_twitter_urls_with_categories,
     get_directory_format_for_mode,
+    get_gdl_subprocess_prefix,
     is_twitter_account_url,
     normalize_source_url,
 )
 from gallery_grabber.core.security import sanitize_filename, sanitize_folder_name, validate_path_containment
 
 # Set of disallowed characters that could be abused for command / shell injection
-FORBIDDEN_SHELL_CHARS = set(";|`$<>\"'\\(){} \t\r\n")
+# Parentheses are allowed (valid in RFC 3986 / Danbooru tag URLs); '$' still blocks $(...)
+FORBIDDEN_SHELL_CHARS = set(";|`$<>\"'\\{} \t\r\n")
 
 
 def validate_url(url: str) -> str:
@@ -59,15 +61,25 @@ def validate_url(url: str) -> str:
 
 def get_gallery_dl_version() -> str:
     """
-    Returns the installed gallery-dl version string.
+    Returns the installed gallery-dl version string without spawning a frozen GUI window.
     """
+    try:
+        import gallery_dl.version as gdl_ver
+
+        ver = str(getattr(gdl_ver, "__version__", "") or "").strip()
+        if ver:
+            return ver
+    except Exception:
+        pass
+    if getattr(sys, "frozen", False):
+        return "Indisponível (empacotado)"
     try:
         res = subprocess.run(
             [sys.executable, "-m", "gallery_dl", "--version"],
             env=os.environ,
             capture_output=True,
             text=True,
-            check=True
+            check=True,
         )
         return res.stdout.strip()
     except Exception as e:
@@ -239,7 +251,7 @@ class GalleryDLDownloader(QtCore.QObject):
             ]
 
         args = [
-            "-c", GDL_BOOTSTRAP_CODE,
+            *get_gdl_subprocess_prefix(),
             *dir_args,
             "-f", FILENAME_FORMAT_STRING,
             "-o", "cookies-update=false",

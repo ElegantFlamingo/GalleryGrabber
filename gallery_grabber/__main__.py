@@ -5,6 +5,47 @@ GalleryGrabber - Application Entry Point.
 from pathlib import Path
 import sys
 import os
+
+
+def _ensure_frozen_path() -> None:
+    """Prepend bundled executable directory to PATH for frozen builds (ffmpeg/ffprobe)."""
+    if getattr(sys, "frozen", False):
+        exe_dir = str(Path(sys.executable).resolve().parent)
+        cur_path = os.environ.get("PATH", "")
+        parts = cur_path.split(os.pathsep) if cur_path else []
+        if exe_dir not in parts:
+            os.environ["PATH"] = f"{exe_dir}{os.pathsep}{cur_path}" if cur_path else exe_dir
+
+
+def _maybe_run_internal_worker() -> int | None:
+    """
+    Executes bundled gallery-dl directly without loading the Qt GUI when invoked as a
+    frozen subprocess (`--internal-gdl-runner ...` or `-m gallery_dl ...`).
+    """
+    if len(sys.argv) >= 2 and sys.argv[1] == "--internal-gdl-runner":
+        _ensure_frozen_path()
+        import gallery_dl
+        from gallery_grabber.core.gdl_bootstrap import apply_gallery_dl_patches
+
+        apply_gallery_dl_patches()
+        sys.argv = ["gallery-dl", *sys.argv[2:]]
+        return int(gallery_dl.main() or 0)
+
+    if len(sys.argv) >= 3 and sys.argv[1] == "-m" and sys.argv[2] == "gallery_dl":
+        _ensure_frozen_path()
+        import gallery_dl
+
+        sys.argv = ["gallery-dl", *sys.argv[3:]]
+        return int(gallery_dl.main() or 0)
+
+    return None
+
+
+if __name__ == "__main__":
+    _worker_rc = _maybe_run_internal_worker()
+    if _worker_rc is not None:
+        sys.exit(_worker_rc)
+
 from PySide6 import QtWidgets, QtCore, QtGui
 from gallery_grabber.ui.theme import apply_theme
 from gallery_grabber.ui.main_window import MainWindow
@@ -13,12 +54,7 @@ from gallery_grabber.core.config import AppConfig
 
 def _configure_qt_environment() -> None:
     """Ensure bundled executables and Qt plugins are discoverable at runtime."""
-    if getattr(sys, "frozen", False):
-        exe_dir = str(Path(sys.executable).resolve().parent)
-        cur_path = os.environ.get("PATH", "")
-        parts = cur_path.split(os.pathsep) if cur_path else []
-        if exe_dir not in parts:
-            os.environ["PATH"] = f"{exe_dir}{os.pathsep}{cur_path}" if cur_path else exe_dir
+    _ensure_frozen_path()
 
     base = os.path.expanduser("~/.cache/uv/archive-v0")
     if os.path.isdir(base):
@@ -29,6 +65,10 @@ def _configure_qt_environment() -> None:
 
 
 def main() -> int:
+    worker_rc = _maybe_run_internal_worker()
+    if worker_rc is not None:
+        return worker_rc
+
     os.environ.setdefault(
         "QT_LOGGING_RULES",
         "qt.multimedia.ffmpeg.debug=false;qt.multimedia.ffmpeg.info=false",

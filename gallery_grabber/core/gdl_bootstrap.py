@@ -36,6 +36,7 @@ _CHAPTER_DIR_SEGMENT = "{_gg_chapter_dir:?//}"
 _SERIES_DIR_SEGMENT = "{manga|comic|series:?//}"
 _CHAPTER_FMT_TOKENS = ("{chapter", "{volume", "{episode_no", "{manga", "{comic", "{series")
 GG_TAGS_PREFIX = "__GG_TAGS__:"
+INTERNAL_GDL_FLAG = "--internal-gdl-runner"
 
 
 def compute_chapter_dir_label(meta: dict) -> str:
@@ -956,6 +957,16 @@ def get_gdl_runner_command() -> str:
         "apply_gallery_dl_patches(); "
         "sys.exit(gallery_dl.main())"
     )
+
+
+def get_gdl_subprocess_prefix() -> list[str]:
+    """
+    Returns argv prefix for spawning gallery-dl via `sys.executable`.
+    Frozen PyInstaller builds dispatch through `--internal-gdl-runner` instead of `-c`.
+    """
+    if getattr(sys, "frozen", False):
+        return [INTERNAL_GDL_FLAG]
+    return ["-c", GDL_BOOTSTRAP_CODE]
 
 
 GDL_BOOTSTRAP_CODE = get_gdl_runner_command()

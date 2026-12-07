@@ -20,6 +20,7 @@ from gallery_grabber.core.gdl_bootstrap import (
     FILENAME_FORMAT_STRING,
     GDL_BOOTSTRAP_CODE,
     expand_twitter_urls_with_categories,
+    get_gdl_subprocess_prefix,
     get_twitter_category_folder,
     normalize_source_url,
 )
@@ -194,7 +195,7 @@ class GalleryDLVerifier(QtCore.QObject):
         self.process.setProcessEnvironment(q_env)
 
         args = [
-            "-c", GALLERY_DL_VERIFIER_BOOTSTRAP,
+            *get_gdl_subprocess_prefix(),
             "-J",
             "-o", "output.jsonl=true",
             "-o", "cookies-update=false",

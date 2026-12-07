@@ -9,12 +9,22 @@ from gallery_grabber.core.downloader import (
     get_gallery_dl_version,
     GalleryDLDownloader
 )
+from gallery_grabber.core.gdl_bootstrap import (
+    GDL_BOOTSTRAP_CODE,
+    INTERNAL_GDL_FLAG,
+    get_gdl_subprocess_prefix,
+)
 from gallery_grabber.ui.inspector import InspectorPanel
 
 
-def test_gallery_dl_version_and_availability():
+def test_gallery_dl_version_and_availability(monkeypatch):
     version = get_gallery_dl_version()
     assert re.match(r"^\d+\.\d+(\.\d+)?", version), f"Versão inesperada: {version}"
+    assert "Indisponível" not in version
+
+    assert get_gdl_subprocess_prefix() == ["-c", GDL_BOOTSTRAP_CODE]
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    assert get_gdl_subprocess_prefix() == [INTERNAL_GDL_FLAG]
 
 
 def test_shell_injection_prevention(tmp_path):
@@ -29,6 +39,7 @@ def test_shell_injection_prevention(tmp_path):
         "http://example.com/post && echo hacked",
         "https://example.com/post&&id",
         "https://example.com/post&evil",
+        "https://danbooru.donmai.us/posts?tags=$(whoami)",
         "   ",
         "ftp://example.com/not_http"
     ]
@@ -43,6 +54,9 @@ def test_shell_injection_prevention(tmp_path):
     )
     assert validate_url("https://danbooru.donmai.us/posts?tags=art&page=2") == (
         "https://danbooru.donmai.us/posts?tags=art&page=2"
+    )
+    assert validate_url("https://danbooru.donmai.us/posts?tags=faust_(project_moon)") == (
+        "https://danbooru.donmai.us/posts?tags=faust_(project_moon)"
     )
 
     # 2. Even if an evil string bypassed, QProcess runs with shell=False (argv list)
