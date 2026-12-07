@@ -1,0 +1,381 @@
+"""
+Per-folder settings and quick-actions modal dialog (Option 1: Apple Photos-inspired single-sidebar workflow).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from PySide6 import QtCore, QtWidgets
+
+from gallery_grabber.core.downloader import validate_url
+from gallery_grabber.core.folder import GalleryFolder
+from gallery_grabber.core.gdl_bootstrap import (
+    any_url_is_twitter_account,
+    any_url_supports_chapter_organization,
+)
+from gallery_grabber.ui.dialog_chrome import run_non_modal_dialog, setup_frameless_dialog_surface
+from gallery_grabber.ui.icons import get_icon, get_pixmap
+from gallery_grabber.ui.inspector import format_bytes
+from gallery_grabber.ui.new_folder import CooldownComboBox, OrganizationComboBox
+from gallery_grabber.ui.theme import get_accent_color
+from gallery_grabber.ui.twitter_options import TwitterOptionsWidget
+
+
+def _format_file_count(count: int) -> str:
+    return "1 arquivo" if count == 1 else f"{count} arquivos"
+
+
+class FolderSettingsDialog(QtWidgets.QDialog):
+    """Modal settings & quick-actions sheet for a single GalleryFolder."""
+
+    download_requested = QtCore.Signal(object)
+    check_new_requested = QtCore.Signal(object)
+    rescan_missing_requested = QtCore.Signal(object)
+    folder_updated = QtCore.Signal(object)
+
+    def __init__(self, folder: GalleryFolder, parent=None):
+        super().__init__(parent)
+        self.folder = folder
+        self._block_sync = False
+        self.setWindowTitle(f"Configurações — {folder.title}")
+        self.setMinimumWidth(540)
+        self.setMaximumWidth(620)
+        self._setup_ui()
+        self._load_folder_state()
+
+    def exec(self) -> int:
+        return run_non_modal_dialog(self)
+
+    def _setup_ui(self) -> None:
+        self.dialog_header, surface_layout = setup_frameless_dialog_surface(
+            self, f"Configurações — {self.folder.title}"
+        )
+
+        # Hero Summary Header
+        hero_frame = QtWidgets.QFrame(self)
+        hero_frame.setObjectName("dialogHeroFrame")
+        hero_layout = QtWidgets.QHBoxLayout(hero_frame)
+        hero_layout.setContentsMargins(22, 14, 22, 14)
+        hero_layout.setSpacing(12)
+
+        badge = QtWidgets.QFrame(hero_frame)
+        badge.setObjectName("heroIconBadge")
+        badge.setFixedSize(42, 42)
+        badge_layout = QtWidgets.QVBoxLayout(badge)
+        badge_layout.setContentsMargins(0, 0, 0, 0)
+        badge_layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        badge_icon = QtWidgets.QLabel(badge)
+        badge_icon.setPixmap(get_pixmap("folder", color=get_accent_color(), size=21))
+        badge_layout.addWidget(badge_icon)
+        hero_layout.addWidget(badge)
+
+        text_col = QtWidgets.QVBoxLayout()
+        text_col.setSpacing(2)
+        self.lbl_title = QtWidgets.QLabel(self.folder.title, hero_frame)
+        self.lbl_title.setObjectName("cardTitle")
+        self.lbl_stats = QtWidgets.QLabel("", hero_frame)
+        self.lbl_stats.setObjectName("subMutedLabel")
+        text_col.addWidget(self.lbl_title)
+        text_col.addWidget(self.lbl_stats)
+        hero_layout.addLayout(text_col, stretch=1)
+        surface_layout.addWidget(hero_frame)
+
+        content = QtWidgets.QWidget(self)
+        layout = QtWidgets.QVBoxLayout(content)
+        layout.setContentsMargins(22, 16, 22, 20)
+        layout.setSpacing(14)
+        surface_layout.addWidget(content, stretch=1)
+
+        # Quick Sync Action Row
+        actions_row = QtWidgets.QHBoxLayout()
+        actions_row.setSpacing(8)
+
+        self.btn_download = QtWidgets.QPushButton("Iniciar Download", content)
+        self.btn_download.setObjectName("primaryButton")
+        self.btn_download.setIcon(get_icon("download", color="#FFFFFF"))
+        self.btn_download.setMinimumHeight(34)
+        self.btn_download.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_download.clicked.connect(lambda: self._trigger_action(self.download_requested))
+        actions_row.addWidget(self.btn_download, stretch=2)
+
+        self.btn_check_new = QtWidgets.QPushButton("Verificar Novos", content)
+        self.btn_check_new.setIcon(get_icon("check_circle"))
+        self.btn_check_new.setMinimumHeight(34)
+        self.btn_check_new.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_check_new.clicked.connect(lambda: self._trigger_action(self.check_new_requested))
+        actions_row.addWidget(self.btn_check_new, stretch=1)
+
+        self.btn_rescan = QtWidgets.QPushButton("Reescanear", content)
+        self.btn_rescan.setIcon(get_icon("refresh"))
+        self.btn_rescan.setMinimumHeight(34)
+        self.btn_rescan.setToolTip(
+            "Reescanear todo o histórico para achar faltantes.\n"
+            "Aviso: percorre toda a galeria na API e pode atingir o rate limit mais rápido."
+        )
+        self.btn_rescan.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_rescan.clicked.connect(lambda: self._trigger_action(self.rescan_missing_requested))
+        actions_row.addWidget(self.btn_rescan, stretch=1)
+
+        layout.addLayout(actions_row)
+
+        # 2-Tab Body ("Links de Origem" & "Opções")
+        self.tabs = QtWidgets.QTabWidget(content)
+        self.tabs.setObjectName("settingsTabs")
+        self.tabs.tabBar().setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+
+        # Tab 0: Sources
+        sources_tab = QtWidgets.QWidget(self.tabs)
+        src_layout = QtWidgets.QVBoxLayout(sources_tab)
+        src_layout.setContentsMargins(0, 6, 0, 0)
+        src_layout.setSpacing(8)
+
+        src_header = QtWidgets.QHBoxLayout()
+        src_lbl = QtWidgets.QLabel("Links cadastrados nesta pasta", sources_tab)
+        src_lbl.setObjectName("mutedLabel")
+        src_header.addWidget(src_lbl)
+        src_header.addStretch()
+
+        self.btn_add_url = QtWidgets.QPushButton("Adicionar Link", sources_tab)
+        self.btn_add_url.setIcon(get_icon("plus"))
+        self.btn_add_url.setFixedHeight(28)
+        self.btn_add_url.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_add_url.clicked.connect(self._on_add_url)
+        src_header.addWidget(self.btn_add_url)
+        src_layout.addLayout(src_header)
+
+        self.sources_list = QtWidgets.QListWidget(sources_tab)
+        self.sources_list.setMinimumHeight(180)
+        self.sources_list.setToolTip("Clique com o botão direito para editar, copiar ou remover um link")
+        self.sources_list.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.sources_list.customContextMenuRequested.connect(self._on_sources_context_menu)
+        src_layout.addWidget(self.sources_list, stretch=1)
+
+        self.tabs.addTab(sources_tab, "Links de Origem")
+
+        # Tab 1: Options
+        options_tab = QtWidgets.QWidget(self.tabs)
+        opt_layout = QtWidgets.QVBoxLayout(options_tab)
+        opt_layout.setContentsMargins(0, 8, 0, 0)
+        opt_layout.setSpacing(12)
+
+        sync_card = QtWidgets.QFrame(options_tab)
+        sync_card.setObjectName("cardFrame")
+        sc_layout = QtWidgets.QVBoxLayout(sync_card)
+        sc_layout.setContentsMargins(14, 12, 14, 12)
+        sc_layout.setSpacing(8)
+
+        self.sync_toggle = QtWidgets.QCheckBox("Download Recorrente Automático", sync_card)
+        self.sync_toggle.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.sync_toggle.toggled.connect(self._on_sync_toggled)
+        sc_layout.addWidget(self.sync_toggle)
+
+        self.cooldown_container = QtWidgets.QWidget(sync_card)
+        cd_row = QtWidgets.QHBoxLayout(self.cooldown_container)
+        cd_row.setContentsMargins(24, 0, 0, 0)
+        cd_row.setSpacing(10)
+        cd_lbl = QtWidgets.QLabel("Intervalo de Verificação:", self.cooldown_container)
+        cd_lbl.setObjectName("mutedLabel")
+        cd_row.addWidget(cd_lbl)
+
+        self.spin_cooldown = CooldownComboBox(self.cooldown_container)
+        self.spin_cooldown.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.spin_cooldown.valueChanged.connect(self._on_cooldown_changed)
+        cd_row.addWidget(self.spin_cooldown)
+        cd_row.addStretch()
+        self.cooldown_container.setVisible(False)
+        sc_layout.addWidget(self.cooldown_container)
+
+        self.org_container = QtWidgets.QWidget(sync_card)
+        org_layout = QtWidgets.QHBoxLayout(self.org_container)
+        org_layout.setContentsMargins(0, 4, 0, 0)
+        org_layout.setSpacing(10)
+        org_lbl = QtWidgets.QLabel("Organização dos Arquivos:", self.org_container)
+        org_lbl.setObjectName("mutedLabel")
+        org_layout.addWidget(org_lbl)
+
+        self.combo_org = OrganizationComboBox(self.org_container)
+        self.combo_org.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.combo_org.valueChanged.connect(self._on_organization_changed)
+        org_layout.addWidget(self.combo_org, stretch=1)
+        self.org_container.setVisible(False)
+        sc_layout.addWidget(self.org_container)
+
+        self.twitter_options = TwitterOptionsWidget(sync_card)
+        self.twitter_options.setVisible(False)
+        self.twitter_options.settings_changed.connect(self._on_twitter_options_changed)
+        sc_layout.addWidget(self.twitter_options)
+
+        opt_layout.addWidget(sync_card)
+
+        self.lbl_created_at = QtWidgets.QLabel("", options_tab)
+        self.lbl_created_at.setObjectName("subMutedLabel")
+        opt_layout.addWidget(self.lbl_created_at)
+        opt_layout.addStretch()
+
+        self.tabs.addTab(options_tab, "Opções")
+        layout.addWidget(self.tabs, stretch=1)
+
+        footer = QtWidgets.QHBoxLayout()
+        footer.addStretch()
+        btn_close = QtWidgets.QPushButton("Fechar", content)
+        btn_close.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        btn_close.clicked.connect(self.accept)
+        footer.addWidget(btn_close)
+        layout.addLayout(footer)
+
+    def _trigger_action(self, signal: QtCore.SignalInstance) -> None:
+        self.accept()
+        signal.emit(self.folder)
+
+    def _load_folder_state(self) -> None:
+        self._block_sync = True
+        try:
+            stats = self.folder.get_stats()
+            self.lbl_stats.setText(f"{_format_file_count(stats['total_files'])} · {format_bytes(stats['total_size'])}")
+
+            created_raw = stats.get("created_at")
+            if created_raw:
+                try:
+                    dt = datetime.fromisoformat(created_raw)
+                    self.lbl_created_at.setText(f"Pasta criada em {dt.strftime('%d/%m/%Y %H:%M')}")
+                except Exception:
+                    self.lbl_created_at.setText(f"Pasta criada em {created_raw[:10]}")
+            else:
+                self.lbl_created_at.setText("")
+
+            has_sources = bool(self.folder.sources)
+            self.btn_download.setEnabled(has_sources)
+            self.btn_check_new.setEnabled(has_sources)
+            self.btn_rescan.setEnabled(has_sources)
+
+            source_urls = [s.get("url", "") for s in self.folder.sources]
+            show_chapter = any_url_supports_chapter_organization(source_urls)
+            show_twitter = any_url_is_twitter_account(source_urls)
+            self.org_container.setVisible(show_chapter)
+            self.twitter_options.setVisible(show_twitter)
+
+            self.sync_toggle.setChecked(bool(self.folder.auto_sync_enabled))
+            self.spin_cooldown.setValue(self.folder.cooldown_minutes)
+            self.spin_cooldown.setEnabled(bool(self.folder.auto_sync_enabled))
+            self.cooldown_container.setVisible(bool(self.folder.auto_sync_enabled))
+            self.combo_org.setValue(self.folder.organization_mode)
+
+            if show_twitter:
+                self.twitter_options.set_state(
+                    mode=self.folder.twitter_download_mode,
+                    categories=self.folder.twitter_categories,
+                    organize_by_category=self.folder.twitter_organize_by_category,
+                )
+
+            self.sources_list.clear()
+            status_icons = {"OK": "🟢", "ERROR": "🔴", "PARTIAL": "⏸️"}
+            for s in self.folder.sources:
+                url = s.get("url", "")
+                status = s.get("status", "OK")
+                item = QtWidgets.QListWidgetItem(f"{status_icons.get(status, '⏳')} {url}")
+                item.setData(QtCore.Qt.ItemDataRole.UserRole, url)
+                item.setToolTip(f"{url}\nStatus: {status}")
+                self.sources_list.addItem(item)
+        finally:
+            self._block_sync = False
+        self.adjustSize()
+
+    def _on_sync_toggled(self, checked: bool) -> None:
+        self.cooldown_container.setVisible(checked)
+        self.spin_cooldown.setEnabled(checked)
+        if not self._block_sync:
+            self.folder.auto_sync_enabled = checked
+            self.folder_updated.emit(self.folder)
+
+    def _on_cooldown_changed(self, value: int) -> None:
+        if not self._block_sync:
+            self.folder.cooldown_minutes = value
+            self.folder_updated.emit(self.folder)
+
+    def _on_organization_changed(self, mode: str) -> None:
+        if not self._block_sync:
+            self.folder.organization_mode = mode
+            self.folder_updated.emit(self.folder)
+
+    def _on_twitter_options_changed(self) -> None:
+        if not self._block_sync:
+            self.folder.twitter_download_mode = self.twitter_options.mode()
+            self.folder.twitter_categories = self.twitter_options.selected_categories()
+            self.folder.twitter_organize_by_category = self.twitter_options.organize_by_category()
+            self.folder_updated.emit(self.folder)
+
+    def _selected_source_url(self) -> str | None:
+        curr = self.sources_list.currentItem()
+        if not curr:
+            return None
+        val = curr.data(QtCore.Qt.ItemDataRole.UserRole)
+        return str(val) if val else None
+
+    def _on_add_url(self) -> None:
+        text, ok = QtWidgets.QInputDialog.getText(self, "Adicionar Link de Origem", "URL da galeria / perfil:")
+        if ok and text.strip():
+            try:
+                clean = validate_url(text.strip())
+            except ValueError as e:
+                QtWidgets.QMessageBox.warning(self, "URL Inválida", str(e))
+                return
+            if self.folder.add_source(clean):
+                self._load_folder_state()
+                self.folder_updated.emit(self.folder)
+
+    def _on_edit_url(self) -> None:
+        url = self._selected_source_url()
+        if not url:
+            return
+        new_url, ok = QtWidgets.QInputDialog.getText(self, "Editar Link de Origem", "URL:", text=url)
+        if ok and new_url.strip() and new_url.strip() != url:
+            try:
+                clean = validate_url(new_url.strip())
+            except ValueError as e:
+                QtWidgets.QMessageBox.warning(self, "URL Inválida", str(e))
+                return
+            if any(s.get("url") == clean for s in self.folder.sources):
+                QtWidgets.QMessageBox.information(self, "Link Duplicado", "Esta URL já está cadastrada.")
+                return
+            self.folder.remove_source(url)
+            self.folder.add_source(clean)
+            self._load_folder_state()
+            self.folder_updated.emit(self.folder)
+
+    def _on_remove_url(self) -> None:
+        url = self._selected_source_url()
+        if not url:
+            return
+        confirm = QtWidgets.QMessageBox.question(
+            self,
+            "Remover Link",
+            f"Deseja remover o link de origem:\n{url}?",
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+        )
+        if confirm == QtWidgets.QMessageBox.StandardButton.Yes:
+            self.folder.remove_source(url)
+            self._load_folder_state()
+            self.folder_updated.emit(self.folder)
+
+    def _on_sources_context_menu(self, pos: QtCore.QPoint) -> None:
+        item = self.sources_list.itemAt(pos)
+        if not item:
+            return
+        self.sources_list.setCurrentItem(item)
+        url = self._selected_source_url()
+        if not url:
+            return
+
+        menu = QtWidgets.QMenu(self)
+        edit_act = menu.addAction(get_icon("edit", size=14), "Editar Link")
+        copy_act = menu.addAction(get_icon("copy", size=14), "Copiar Link")
+        menu.addSeparator()
+        del_act = menu.addAction(get_icon("trash", size=14), "Remover Link")
+
+        chosen = menu.exec(self.sources_list.mapToGlobal(pos))
+        if chosen == edit_act:
+            self._on_edit_url()
+        elif chosen == copy_act:
+            QtWidgets.QApplication.clipboard().setText(url)
+        elif chosen == del_act:
+            self._on_remove_url()

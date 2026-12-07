@@ -1,0 +1,45 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Pytest / Coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local database & media downloaded by users
+.gallery/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Graphify local analysis artifacts
+graphify-out/
+
+# User data, databases & credentials
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+cookies.txt
+pixiv_auth.json
+settings.json
+
+# Environment variables / local overrides
+.env
+.env.*
+!.env.example
+
+# Logs & temp files
+*.log
+.DS_Store

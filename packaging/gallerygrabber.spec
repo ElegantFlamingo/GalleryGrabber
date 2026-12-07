@@ -1,0 +1,49 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""
+PyInstaller build specification for GalleryGrabber (Linux AppDir & Windows .exe).
+Usage:
+    pyinstaller packaging/gallerygrabber.spec --noconfirm
+"""
+
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_submodules
+
+ROOT_DIR = Path(SPECPATH).resolve().parent
+hidden_imports = collect_submodules("gallery_dl")
+
+a = Analysis(
+    [str(ROOT_DIR / "gallery_grabber" / "__main__.py")],
+    pathex=[str(ROOT_DIR)],
+    binaries=[],
+    datas=[],
+    hiddenimports=hidden_imports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tests", "pytest", "pytestqt"],
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="GalleryGrabber",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="GalleryGrabber",
+)

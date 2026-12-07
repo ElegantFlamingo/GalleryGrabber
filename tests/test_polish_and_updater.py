@@ -1,0 +1,352 @@
+"""
+Comprehensive regression tests for the full polish & GitHub auto-update pack:
+1. Trash-aware removal (`safe_remove_path`) and AppConfig `.env` / `use_trash` / `update_repo`.
+2. Disk+SQLite safe rename (`rename_real_subfolder`, `rename_media_item`) & `F2` in FolderExplorerWidget.
+3. Thumbnail 128MB allocation guard & `cleanup_orphan_thumbnails`.
+4. GitHub updater (`parse_semver`, `validate_github_repo`, `check_for_updates`, `apply_git_update`).
+5. Quick file size filter (`combo_filter_size`) in FolderExplorerWidget.
+6. Multi-selection & batch actions in secondary views (`_MultiColMediaView`).
+7. Next-image background prefetch in `MediaViewerDialog`.
+8. `ShortcutsDialog` rendering (`F1` / `?`).
+"""
+
+from __future__ import annotations
+
+import os
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+import io
+import json
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+
+from gallery_grabber.core.config import AppConfig
+from gallery_grabber.core.folder import create_gallery_folder
+from gallery_grabber.core.operations import (
+    rename_media_item,
+    rename_real_subfolder,
+    safe_remove_path,
+)
+from gallery_grabber.core.thumbnails import (
+    cleanup_orphan_thumbnails,
+    generate_image_thumbnail,
+    get_thumb_filename,
+)
+from gallery_grabber.core.updater import (
+    apply_git_update,
+    check_for_updates,
+    detect_github_repo_from_git,
+    parse_semver,
+    validate_github_repo,
+)
+from gallery_grabber.ui.folder_view import FolderExplorerWidget
+from gallery_grabber.ui.media_viewer import MediaViewerDialog
+from gallery_grabber.ui.settings_dialog import SettingsDialog
+from gallery_grabber.ui.shortcuts_dialog import ShortcutsDialog
+from gallery_grabber.ui.views import FeedViewWidget
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        app = QtWidgets.QApplication([])
+    return app
+
+
+def _save_png(path: Path, w: int = 32, h: int = 32, color: str = "#3A86FF") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img = QtGui.QImage(w, h, QtGui.QImage.Format.Format_RGB32)
+    img.fill(QtGui.QColor(color))
+    img.save(str(path), "PNG")
+
+
+def test_trash_removal_and_safe_rename_core(qapp, tmp_path, monkeypatch):
+    lib = tmp_path / "OpsLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "Galeria", [])
+    sub = folder.path / "SubOrig"
+    sub.mkdir()
+    media = sub / "photo.png"
+    _save_png(media, 64, 64, "#FF006E")
+    folder.db.sync_disk_files(folder.path)
+
+    # Create cached thumb for photo.png
+    items = [dict(r) for r in folder.db.get_items(status="PRESENT")]
+    assert len(items) == 1
+    akey = items[0]["archive_key"]
+    old_thumb = folder.thumbs_dir / get_thumb_filename(akey, "photo.png")
+    _save_png(old_thumb, 32, 32, "#FF006E")
+
+    # 1. Rename media item (updates disk, DB, and cached thumbnail name)
+    renamed_item = rename_media_item(folder, items[0], "sunset")
+    assert renamed_item["filename"] == "sunset.png"
+    assert renamed_item["relative_path"] == "SubOrig/sunset.png"
+    assert (sub / "sunset.png").is_file()
+    assert not media.exists()
+    new_thumb = folder.thumbs_dir / get_thumb_filename(akey, "sunset.png")
+    assert new_thumb.is_file()
+    db_row = folder.db.get_item_by_key(akey)
+    assert db_row["filename"] == "sunset.png"
+    assert db_row["relative_path"] == "SubOrig/sunset.png"
+
+    # 2. Rename real subfolder (updates disk & SQLite prefix)
+    new_rel_sub = rename_real_subfolder(folder, "SubOrig", "Viagem")
+    assert new_rel_sub == "Viagem"
+    assert (folder.path / "Viagem" / "sunset.png").is_file()
+    assert folder.db.get_item_by_key(akey)["relative_path"] == "Viagem/sunset.png"
+
+    # 3. Trash-aware removal falls back cleanly when moveToTrash returns False
+    monkeypatch.setattr(QtCore.QFile, "moveToTrash", staticmethod(lambda _p: (False, "")))
+    assert safe_remove_path(folder.path / "Viagem" / "sunset.png", use_trash=True) is True
+    assert not (folder.path / "Viagem" / "sunset.png").exists()
+
+    # When moveToTrash succeeds, file disappears via trash path
+    another = folder.path / "Viagem" / "trash_me.png"
+    _save_png(another, 16, 16, "#8338EC")
+
+    def _fake_trash(p: str) -> tuple[bool, str]:
+        Path(p).unlink(missing_ok=True)
+        return True, "/tmp/Trash/trash_me.png"
+
+    monkeypatch.setattr(QtCore.QFile, "moveToTrash", staticmethod(_fake_trash))
+    assert safe_remove_path(another, use_trash=True) is True
+    assert not another.exists()
+
+
+def test_thumbnail_128mb_guard_and_orphan_cleanup(qapp, tmp_path, monkeypatch):
+    lib = tmp_path / "ThumbGuardLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "Cache", [])
+    live_file = folder.path / "keep.png"
+    big_file = folder.path / "big.png"
+    _save_png(live_file, 64, 64, "#06D6A0")
+    _save_png(big_file, 600, 600, "#118AB2")
+    folder.db.sync_disk_files(folder.path)
+
+    # 1. Allocation guard prevents reading images exceeding allocationLimit when ScaledSize unsupported
+    monkeypatch.setattr(QtGui.QImageReader, "allocationLimit", lambda: 1)
+    assert generate_image_thumbnail(big_file, folder.thumbs_dir / "should_not_exist.jpg") is False
+    assert not (folder.thumbs_dir / "should_not_exist.jpg").exists()
+    monkeypatch.undo()
+
+    # 2. Orphan thumbnail cleanup removes stale thumbs while keeping active ones
+    row_live = folder.db.get_item_by_filename("keep.png")
+    valid_thumb = folder.thumbs_dir / get_thumb_filename(row_live["archive_key"], "keep.png")
+    stale_thumb = folder.thumbs_dir / "orphan_old_thumb.jpg"
+    _save_png(valid_thumb, 32, 32, "#06D6A0")
+    stale_thumb.write_bytes(b"1234567890" * 5)
+
+    removed, reclaimed = cleanup_orphan_thumbnails([folder])
+    assert removed == 1
+    assert reclaimed == 50
+    assert valid_thumb.is_file()
+    assert not stale_thumb.exists()
+
+
+def test_updater_and_env_config(tmp_path, monkeypatch):
+    assert parse_semver("v1.2.3") > parse_semver("0.1.0")
+    assert parse_semver("0.1.0") == (0, 1, 0)
+    assert validate_github_repo("https://github.com/octo-org/GalleryGrabber.git") == "octo-org/GalleryGrabber"
+    assert validate_github_repo("git@github.com:octo-org/GalleryGrabber.git") == "octo-org/GalleryGrabber"
+    with pytest.raises(ValueError):
+        validate_github_repo("https://evil.example.com/foo/bar")
+
+    # Config reads GALLERYGRABBER_UPDATE_REPO from env when not saved in settings.json
+    monkeypatch.setenv("GALLERYGRABBER_UPDATE_REPO", "example-user/GalleryGrabber")
+    cfg = AppConfig(tmp_path / "cfg.json")
+    assert cfg.update_repo == "example-user/GalleryGrabber"
+    assert cfg.use_trash is True
+    assert cfg.auto_check_updates is True
+
+    # Git origin detection & AppConfig fallback when env/.env are empty
+    fake_git_root = tmp_path / "git_origin_repo"
+    (fake_git_root / ".git").mkdir(parents=True)
+    monkeypatch.delenv("GALLERYGRABBER_UPDATE_REPO", raising=False)
+    monkeypatch.setattr("gallery_grabber.core.config._read_dotenv_var", lambda _k: "")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 0, stdout="https://github.com/octo-org/GalleryGrabber.git\n", stderr=""
+        ),
+    )
+    assert detect_github_repo_from_git(fake_git_root) == "octo-org/GalleryGrabber"
+    monkeypatch.setattr(
+        "gallery_grabber.core.updater.detect_github_repo_from_git",
+        lambda app_root=None: "octo-org/GalleryGrabber",
+    )
+    assert cfg.update_repo == "octo-org/GalleryGrabber"
+
+    # Mock GitHub Releases API response with newer version
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda req, timeout=8.0: _FakeResp(
+            json.dumps({
+                "tag_name": "v0.9.0",
+                "body": "Melhorias gerais",
+                "html_url": "https://github.com/example-user/GalleryGrabber/releases/tag/v0.9.0",
+            }).encode("utf-8")
+        ),
+    )
+    info = check_for_updates("example-user/GalleryGrabber", current_version="0.1.0")
+    assert info.available is True
+    assert info.latest_version == "v0.9.0"
+    assert info.error == ""
+
+    same_info = check_for_updates("example-user/GalleryGrabber", current_version="0.9.0")
+    assert same_info.available is False
+
+    # apply_git_update refuses without .git or with dirty tracked files
+    ok_nogit, msg_nogit = apply_git_update(tmp_path)
+    assert ok_nogit is False
+    assert "git" in msg_nogit.lower()
+
+    fake_repo = tmp_path / "repo"
+    (fake_repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            cmd, 0, stdout=("origin\n" if "remote" in cmd else " M gallery_grabber/__init__.py\n"), stderr=""
+        ),
+    )
+    ok_dirty, msg_dirty = apply_git_update(fake_repo)
+    assert ok_dirty is False
+    assert "modificados" in msg_dirty.lower()
+
+
+def test_folder_size_filter_and_f2_rename_in_explorer(qapp, tmp_path, monkeypatch):
+    lib = tmp_path / "ExplorerFilterLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "Galeria", [])
+    small = folder.path / "tiny.png"
+    large = folder.path / "heavy.png"
+    _save_png(small, 16, 16, "#FF006E")
+    large.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * (2 * 1024 * 1024))
+    folder.db.sync_disk_files(folder.path)
+
+    explorer = FolderExplorerWidget(QtCore.QThreadPool())
+    explorer.show()
+    explorer.show_folder_contents(folder, sync_disk=False)
+    qapp.processEvents()
+    assert len(explorer.displayed_items) == 2
+
+    # Filter < 1 MB
+    idx_lt = explorer.combo_filter_size.findData("lt1m")
+    explorer.combo_filter_size.setCurrentIndex(idx_lt)
+    qapp.processEvents()
+    assert [it["filename"] for it in explorer.displayed_items] == ["tiny.png"]
+
+    # Filter 1-10 MB
+    idx_mid = explorer.combo_filter_size.findData("1_10m")
+    explorer.combo_filter_size.setCurrentIndex(idx_mid)
+    qapp.processEvents()
+    assert [it["filename"] for it in explorer.displayed_items] == ["heavy.png"]
+
+    # Reset size filter and test F2 rename on selected item
+    explorer.combo_filter_size.setCurrentIndex(0)
+    qapp.processEvents()
+    tiny_item = next(it for it in explorer.displayed_items if it["filename"] == "tiny.png")
+    explorer.selected_archive_keys = {tiny_item["archive_key"]}
+    explorer.setFocus()
+    qapp.processEvents()
+
+    monkeypatch.setattr(
+        QtWidgets.QInputDialog,
+        "getText",
+        staticmethod(lambda *a, **kw: ("renamed_tiny", True)),
+    )
+    QtTest.QTest.keyClick(explorer, QtCore.Qt.Key.Key_F2)
+    qapp.processEvents()
+    assert any(it["filename"] == "renamed_tiny.png" for it in explorer.displayed_items)
+    assert (folder.path / "renamed_tiny.png").is_file()
+
+    explorer.close()
+
+
+def test_multicol_view_multiselect_delete_viewer_prefetch_and_shortcuts_dialog(qapp, tmp_path, monkeypatch):
+    lib = tmp_path / "ViewPrefetchLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "Galeria", [])
+    p1 = folder.path / "one.png"
+    p2 = folder.path / "two.png"
+    _save_png(p1, 48, 48, "#3A86FF")
+    _save_png(p2, 48, 48, "#FFBE0B")
+    folder.db.sync_disk_files(folder.path)
+
+    # 1. Secondary view multi-selection & Ctrl+A / Escape / Delete batch action
+    feed = FeedViewWidget()
+    feed.show()
+    feed.refresh([folder])
+    qapp.processEvents()
+    assert len(feed._cards) == 2
+
+    # Plain click opens media; Ctrl+Click selects card
+    feed._on_card_selection_clicked(folder, feed._entries[0][1], is_ctrl=True, is_shift=False)
+    assert len(feed.selected_keys) == 1
+    assert feed._cards[0].is_selected is True
+
+    QtTest.QTest.keyClick(feed, QtCore.Qt.Key.Key_Escape)
+    assert len(feed.selected_keys) == 0
+
+    QtTest.QTest.keyClick(feed, QtCore.Qt.Key.Key_A, QtCore.Qt.KeyboardModifier.ControlModifier)
+    assert len(feed.selected_keys) == 2
+
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox,
+        "question",
+        staticmethod(lambda *a, **kw: QtWidgets.QMessageBox.StandardButton.Yes),
+    )
+    monkeypatch.setattr(QtCore.QFile, "moveToTrash", staticmethod(lambda _p: (False, "")))
+    QtTest.QTest.keyClick(feed, QtCore.Qt.Key.Key_Delete)
+    qapp.processEvents()
+    assert not p1.exists()
+    assert not p2.exists()
+    feed.close()
+
+    # 2. MediaViewerDialog background prefetch caches the next image
+    p3 = folder.path / "three.png"
+    p4 = folder.path / "four.png"
+    _save_png(p3, 64, 64, "#8338EC")
+    _save_png(p4, 64, 64, "#06D6A0")
+    folder.db.sync_disk_files(folder.path)
+    items = [dict(r) for r in folder.db.get_items(status="PRESENT")]
+
+    viewer = MediaViewerDialog(items, 0, folder.path, folder_db=folder.db)
+    viewer.show()
+    next_path = str(viewer._resolve_item_path(items[1]))
+
+    deadline = time.monotonic() + 3.0
+    while next_path not in viewer._prefetch_cache and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.015)
+
+    assert next_path in viewer._prefetch_cache
+    viewer.close()
+    viewer._prefetch_pool.waitForDone(500)
+
+    # 3. ShortcutsDialog renders cleanly
+    sc_dlg = ShortcutsDialog()
+    assert len(sc_dlg.findChildren(QtWidgets.QLabel)) > 10
+    sc_dlg.close()
+
+    # 4. SettingsDialog exposes read-only detected repo label instead of editable input
+    cfg = AppConfig(tmp_path / "settings_ui.json")
+    monkeypatch.setenv("GALLERYGRABBER_UPDATE_REPO", "octo-org/GalleryGrabber")
+    sdlg = SettingsDialog(cfg)
+    assert not hasattr(sdlg, "edit_update_repo")
+    assert hasattr(sdlg, "lbl_update_repo_info")
+    assert "octo-org/GalleryGrabber" in sdlg.lbl_update_repo_info.text()
+    sdlg.close()
