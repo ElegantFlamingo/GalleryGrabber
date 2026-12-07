@@ -355,10 +355,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.breadcrumb_layout = QtWidgets.QHBoxLayout(self.breadcrumb_container)
         self.breadcrumb_layout.setContentsMargins(0, 0, 0, 0)
         self.breadcrumb_layout.setSpacing(4)
+        self.breadcrumb_layout.setAlignment(
+            QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter
+        )
 
         self.btn_home = QtWidgets.QPushButton("Biblioteca", self.breadcrumb_container)
         self.btn_home.setIcon(get_icon("home"))
         self.btn_home.setObjectName("ghostButton")
+        self.btn_home.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed
+        )
         self.btn_home.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_home.clicked.connect(self.go_home)
         self.breadcrumb_layout.addWidget(self.btn_home)
@@ -1580,44 +1586,51 @@ class MainWindow(QtWidgets.QMainWindow):
             self.update_library_counts_and_footer()
 
     def on_navigation_changed(self, crumbs: list[str]) -> None:
-        # Clear existing dynamic crumbs (keep btn_home)
-        while self.breadcrumb_layout.count() > 1:
-            child = self.breadcrumb_layout.takeAt(1)
-            if child.widget():
-                child.widget().deleteLater()
+        self.address_bar.setUpdatesEnabled(False)
+        try:
+            # Clear existing dynamic crumbs (keep btn_home) immediately in the same frame
+            while self.breadcrumb_layout.count() > 1:
+                child = self.breadcrumb_layout.takeAt(1)
+                w = child.widget() if child is not None else None
+                if w is not None:
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
 
-        if not crumbs or not self.current_folder:
-            self._set_home_bar_visible(True)
-            self._record_nav(None, "")
-            return
+            if not crumbs or not self.current_folder:
+                self._set_home_bar_visible(True)
+                self._record_nav(None, "")
+                return
 
-        self._set_home_bar_visible(False)
+            self._set_home_bar_visible(False)
 
-        for idx, crumb in enumerate(crumbs):
-            sep = QtWidgets.QLabel("›", self.breadcrumb_container)
-            sep.setObjectName("breadcrumbSep")
-            self.breadcrumb_layout.addWidget(sep)
+            for idx, crumb in enumerate(crumbs):
+                sep = QtWidgets.QLabel("›", self.breadcrumb_container)
+                sep.setObjectName("breadcrumbSep")
+                self.breadcrumb_layout.addWidget(sep)
 
-            if idx == len(crumbs) - 1:
-                # Active leaf crumb
-                lbl = QtWidgets.QLabel(crumb, self.breadcrumb_container)
-                lbl.setObjectName("breadcrumbActive")
-                self.breadcrumb_layout.addWidget(lbl)
-            else:
-                btn = QtWidgets.QPushButton(crumb, self.breadcrumb_container)
-                btn.setObjectName("ghostButton")
-                btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
-                if idx == 0:
-                    # Gallery Root level
-                    btn.clicked.connect(lambda: self.navigate_to_subfolder(""))
+                if idx == len(crumbs) - 1:
+                    # Active leaf crumb
+                    lbl = QtWidgets.QLabel(crumb, self.breadcrumb_container)
+                    lbl.setObjectName("breadcrumbActive")
+                    self.breadcrumb_layout.addWidget(lbl)
                 else:
-                    # Intermediate real subfolder level
-                    sub_target = "/".join(crumbs[1:idx+1])
-                    btn.clicked.connect(lambda checked=False, target=sub_target: self.navigate_to_subfolder(target))
-                self.breadcrumb_layout.addWidget(btn)
+                    btn = QtWidgets.QPushButton(crumb, self.breadcrumb_container)
+                    btn.setObjectName("ghostButton")
+                    btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+                    if idx == 0:
+                        # Gallery Root level
+                        btn.clicked.connect(lambda: self.navigate_to_subfolder(""))
+                    else:
+                        # Intermediate real subfolder level
+                        sub_target = "/".join(crumbs[1:idx+1])
+                        btn.clicked.connect(lambda checked=False, target=sub_target: self.navigate_to_subfolder(target))
+                    self.breadcrumb_layout.addWidget(btn)
 
-        rel = "/".join(crumbs[1:]) if len(crumbs) > 1 else ""
-        self._record_nav(self.current_folder, rel)
+            rel = "/".join(crumbs[1:]) if len(crumbs) > 1 else ""
+            self._record_nav(self.current_folder, rel)
+        finally:
+            self.address_bar.setUpdatesEnabled(True)
 
     def navigate_to_subfolder(self, target_rel: str) -> None:
         self.explorer.current_rel_subfolder = target_rel

@@ -10,6 +10,7 @@ import os
 from gallery_grabber.core.gdl_bootstrap import VALID_ORGANIZATION_MODES, VALID_TWITTER_CATEGORIES
 from gallery_grabber.core.security import sanitize_folder_name, validate_path_containment
 from gallery_grabber.core.database import FolderDatabase
+from gallery_grabber.core.tags import normalize_excluded_tags
 
 
 class GalleryFolder:
@@ -34,6 +35,7 @@ class GalleryFolder:
             "twitter_download_mode": "all",
             "twitter_categories": ["media", "tweets", "with_replies"],
             "twitter_organize_by_category": False,
+            "excluded_tags": [],
             "sources": []
         }
         self.load_config()
@@ -114,6 +116,15 @@ class GalleryFolder:
     @twitter_organize_by_category.setter
     def twitter_organize_by_category(self, value: bool) -> None:
         self.config["twitter_organize_by_category"] = bool(value)
+        self.save_config()
+
+    @property
+    def excluded_tags(self) -> list[str]:
+        return normalize_excluded_tags(self.config.get("excluded_tags", []))
+
+    @excluded_tags.setter
+    def excluded_tags(self, value: list[str] | str | None) -> None:
+        self.config["excluded_tags"] = normalize_excluded_tags(value)
         self.save_config()
 
     @property

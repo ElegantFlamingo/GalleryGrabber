@@ -213,6 +213,10 @@ def test_back_from_queue_returns_to_previous_folder(qapp, tmp_path):
         win.navigate_forward()
         qapp.processEvents()
         assert win.workspace_stack.currentWidget() is win.queue_view
+
+        # Returning to Library detaches all dynamic breadcrumb widgets immediately
+        win.on_navigation_changed([])
+        assert win.breadcrumb_layout.count() == 1
     finally:
         win._folder_sync_cancel.set()
         win.thread_pool.waitForDone(500)

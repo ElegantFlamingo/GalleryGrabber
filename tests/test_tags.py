@@ -247,3 +247,67 @@ def test_global_search_tag_chips_and_inspector_tag_click(qtbot, tmp_path):
     assert "1 resultado(s)" in win.global_search_view.lbl_subtitle.text()
 
     win.close()
+
+
+def test_folder_excluded_tags_persistence_verifier_and_settings_ui(qtbot, tmp_path):
+    from gallery_grabber.core.folder import GalleryFolder
+    from gallery_grabber.core.tags import find_matching_excluded_tags, normalize_excluded_tags
+    from gallery_grabber.ui.folder_settings_dialog import FolderSettingsDialog
+
+    # 1. Normalization & case/underscore/hash insensitive matching
+    assert normalize_excluded_tags(" #Beach, blue_eyes ; Beach ") == ["beach", "blue eyes"]
+    assert find_matching_excluded_tags(["faust_(project_moon)", "beach", "1girl"], ["BEACH", "sketch"]) == ["beach"]
+    assert find_matching_excluded_tags(["swimsuit", "blue_eyes"], ["blue_eyes"]) == ["blue eyes"]
+
+    # 2. Persistence in GalleryFolder (.gallery/config.json)
+    lib = tmp_path / "ExclLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "DanbooruFaust", urls=["https://danbooru.donmai.us/posts?tags=faust_(project_moon)"])
+    folder.excluded_tags = ["beach", "nsfw"]
+    reloaded = GalleryFolder(folder.path)
+    assert reloaded.excluded_tags == ["beach", "nsfw"]
+
+    # 3. Verifier skips items containing excluded tags during check_new / rescan
+    ver = GalleryDLVerifier()
+    ver.folder = reloaded
+    ver.mode = "check_new"
+    ver.current_url = reloaded.sources[0]["url"]
+    ver._parent_url_map = {ver.current_url: ver.current_url}
+    ver.found_items.clear()
+    ver.found_keys.clear()
+    ver.is_cancelling = False
+    ver._current_url_early_aborted = False
+
+    ver._process_remote_item(
+        "https://cdn.example/beach_faust.jpg",
+        {
+            "category": "danbooru",
+            "id": 1001,
+            "filename": "beach_faust",
+            "extension": "jpg",
+            "tag_string": "faust_(project_moon) beach 1girl",
+        },
+    )
+    assert len(ver.found_items) == 0
+
+    ver._process_remote_item(
+        "https://cdn.example/normal_faust.jpg",
+        {
+            "category": "danbooru",
+            "id": 1002,
+            "filename": "normal_faust",
+            "extension": "jpg",
+            "tag_string": "faust_(project_moon) 1girl solo",
+        },
+    )
+    assert len(ver.found_items) == 1
+    assert "normal_faust" in ver.found_items[0]["filename"]
+
+    # 4. FolderSettingsDialog reads & saves excluded_tags_input cleanly
+    dlg = FolderSettingsDialog(reloaded)
+    qtbot.addWidget(dlg)
+    assert dlg.excluded_tags_input.text() == "beach, nsfw"
+    dlg.excluded_tags_input.setText("beach, comic, #sketch")
+    dlg._on_excluded_tags_changed()
+    assert reloaded.excluded_tags == ["beach", "comic", "sketch"]
+    dlg.close()

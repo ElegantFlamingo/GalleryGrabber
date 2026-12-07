@@ -227,6 +227,11 @@ class GalleryDLDownloader(QtCore.QObject):
 
         # Inherit current python environment
         q_env = QtCore.QProcessEnvironment.systemEnvironment()
+        excluded = getattr(self.current_folder, "excluded_tags", None) or []
+        if excluded:
+            q_env.insert("GG_EXCLUDED_TAGS", json.dumps(excluded, ensure_ascii=False))
+        else:
+            q_env.remove("GG_EXCLUDED_TAGS")
         self.process.setProcessEnvironment(q_env)
 
         # Build gallery-dl command line arguments (without shell, strictly argv list)

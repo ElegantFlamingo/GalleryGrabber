@@ -9,6 +9,7 @@ from PySide6 import QtCore, QtWidgets
 
 from gallery_grabber.core.downloader import validate_url
 from gallery_grabber.core.folder import GalleryFolder
+from gallery_grabber.core.tags import normalize_excluded_tags
 from gallery_grabber.core.gdl_bootstrap import (
     any_url_is_twitter_account,
     any_url_supports_chapter_organization,
@@ -207,6 +208,31 @@ class FolderSettingsDialog(QtWidgets.QDialog):
 
         opt_layout.addWidget(sync_card)
 
+        tags_filter_card = QtWidgets.QFrame(options_tab)
+        tags_filter_card.setObjectName("cardFrame")
+        tf_layout = QtWidgets.QVBoxLayout(tags_filter_card)
+        tf_layout.setContentsMargins(14, 14, 14, 14)
+        tf_layout.setSpacing(8)
+
+        tf_title = QtWidgets.QLabel("Filtro de Tags (Não Baixar)", tags_filter_card)
+        tf_title.setObjectName("cardTitle")
+        tf_layout.addWidget(tf_title)
+
+        tf_hint = QtWidgets.QLabel(
+            "Mídias que possuam qualquer uma destas tags (Danbooru, Pixiv, etc.) não serão baixadas:",
+            tags_filter_card,
+        )
+        tf_hint.setObjectName("mutedLabel")
+        tf_hint.setWordWrap(True)
+        tf_layout.addWidget(tf_hint)
+
+        self.excluded_tags_input = QtWidgets.QLineEdit(tags_filter_card)
+        self.excluded_tags_input.setPlaceholderText("Ex: beach, comic, sketch (separadas por vírgula)")
+        self.excluded_tags_input.editingFinished.connect(self._on_excluded_tags_changed)
+        tf_layout.addWidget(self.excluded_tags_input)
+
+        opt_layout.addWidget(tags_filter_card)
+
         self.lbl_created_at = QtWidgets.QLabel("", options_tab)
         self.lbl_created_at.setObjectName("subMutedLabel")
         opt_layout.addWidget(self.lbl_created_at)
@@ -259,6 +285,7 @@ class FolderSettingsDialog(QtWidgets.QDialog):
             self.spin_cooldown.setEnabled(bool(self.folder.auto_sync_enabled))
             self.cooldown_container.setVisible(bool(self.folder.auto_sync_enabled))
             self.combo_org.setValue(self.folder.organization_mode)
+            self.excluded_tags_input.setText(", ".join(self.folder.excluded_tags))
 
             if show_twitter:
                 self.twitter_options.set_state(
@@ -303,6 +330,17 @@ class FolderSettingsDialog(QtWidgets.QDialog):
             self.folder.twitter_categories = self.twitter_options.selected_categories()
             self.folder.twitter_organize_by_category = self.twitter_options.organize_by_category()
             self.folder_updated.emit(self.folder)
+
+    def _on_excluded_tags_changed(self) -> None:
+        if not self._block_sync and hasattr(self, "excluded_tags_input"):
+            cleaned = normalize_excluded_tags(self.excluded_tags_input.text())
+            if cleaned != self.folder.excluded_tags:
+                self.folder.excluded_tags = cleaned
+                self.folder_updated.emit(self.folder)
+
+    def accept(self) -> None:
+        self._on_excluded_tags_changed()
+        super().accept()
 
     def _selected_source_url(self) -> str | None:
         curr = self.sources_list.currentItem()

@@ -910,17 +910,42 @@ def _patch_twitter_transaction_id() -> None:
 
 
 def _patch_downloadjob() -> None:
-    """Patches gallery_dl.job.DownloadJob.handle_url to emit extracted site tags to stdout."""
+    """Patches gallery_dl.job.DownloadJob.handle_url to filter excluded tags and emit extracted site tags."""
     import json
+    import os
     import gallery_dl.job as gdl_job
-    from gallery_grabber.core.tags import extract_tags_from_metadata
+    from gallery_grabber.core.tags import extract_tags_from_metadata, find_matching_excluded_tags
 
     if getattr(gdl_job.DownloadJob, "_gg_tags_patched", False):
         return
 
     orig_handle_url = gdl_job.DownloadJob.handle_url
 
+    def _load_excluded_tags() -> list[str]:
+        raw = os.environ.get("GG_EXCLUDED_TAGS", "").strip()
+        if not raw:
+            return []
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
+
     def patched_handle_url(self, url, kwdict):
+        excluded = _load_excluded_tags()
+        if excluded and isinstance(kwdict, dict):
+            item_tags = extract_tags_from_metadata(kwdict, english_only=False)
+            matched = find_matching_excluded_tags(item_tags, excluded)
+            if matched:
+                fname = (
+                    getattr(getattr(self, "pathfmt", None), "filename", None)
+                    or kwdict.get("filename")
+                    or kwdict.get("id")
+                    or url
+                )
+                print(f"[Tag filtrada] {fname} ({', '.join(matched)})", flush=True)
+                return None
+
         res = orig_handle_url(self, url, kwdict)
         try:
             out_path = getattr(getattr(self, "pathfmt", None), "path", None)

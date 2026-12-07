@@ -25,7 +25,11 @@ from gallery_grabber.core.gdl_bootstrap import (
     normalize_source_url,
 )
 from gallery_grabber.core.security import sanitize_filename, sanitize_folder_name
-from gallery_grabber.core.tags import extract_tags_from_metadata, is_english_or_latin_tag
+from gallery_grabber.core.tags import (
+    extract_tags_from_metadata,
+    find_matching_excluded_tags,
+    is_english_or_latin_tag,
+)
 
 GALLERY_DL_VERIFIER_BOOTSTRAP = GDL_BOOTSTRAP_CODE
 
@@ -405,6 +409,13 @@ class GalleryDLVerifier(QtCore.QObject):
             return
 
         filename, mapped_ext = self._derive_filename(download_url, metadata)
+
+        if self.mode != "sync_tags" and self.folder.excluded_tags:
+            item_tags = extract_tags_from_metadata(metadata, english_only=False)
+            matched = find_matching_excluded_tags(item_tags, self.folder.excluded_tags)
+            if matched:
+                self.log_received.emit(f"[Tag filtrada] {filename} ({', '.join(matched)})")
+                return
 
         # Deduplicate within the current scan session
         dedup_key = f"{filename}_{download_url}"

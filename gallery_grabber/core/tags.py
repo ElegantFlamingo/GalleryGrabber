@@ -171,3 +171,45 @@ def item_matches_search_query(item: dict, folder_title: str, query: str) -> bool
             return False
 
     return True
+
+
+def _canonical_tag_key(tag: str) -> str:
+    clean = str(tag or "").strip().lstrip("#").replace("_", " ").lower()
+    return re.sub(r"\s+", " ", clean).strip()
+
+
+def normalize_excluded_tags(raw: str | list[str] | tuple[str, ...] | set[str] | None) -> list[str]:
+    """Normalizes excluded-tag inputs (comma/semicolon/newline separated or iterable) preserving order."""
+    if raw is None:
+        return []
+    parts: list[str] = []
+    if isinstance(raw, str):
+        for seg in re.split(r"[,;\n\r]+", raw):
+            parts.append(seg)
+    else:
+        for elem in raw:
+            for seg in re.split(r"[,;\n\r]+", str(elem or "")):
+                parts.append(seg)
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for part in parts:
+        key = _canonical_tag_key(part)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        result.append(key)
+    return result
+
+
+def find_matching_excluded_tags(item_tags, excluded_tags) -> list[str]:
+    """Returns sorted normalized excluded tags that match any tag in `item_tags`."""
+    excl = set(normalize_excluded_tags(excluded_tags))
+    if not excl:
+        return []
+    matched: set[str] = set()
+    for t in (item_tags or ()):
+        norm = _canonical_tag_key(str(t or ""))
+        if norm in excl:
+            matched.add(norm)
+    return sorted(matched)
