@@ -35,8 +35,7 @@ jobs:
             libdbus-1-3 \
             libxcb-cursor0 \
             file \
-            xz-utils \
-            appstream
+            xz-utils
 
       - name: Install Python dependencies and PyInstaller
         run: |

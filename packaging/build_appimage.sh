@@ -34,8 +34,7 @@ rm -rf "$APPDIR"
 mkdir -p \
     "$APPDIR/usr/bin" \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
-    "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
-    "$APPDIR/usr/share/metainfo"
+    "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 cp -a "$DIST_DIR/GalleryGrabber/." "$APPDIR/usr/bin/"
 if [ -n "${FFMPEG_BIN:-}" ] && [ -x "$FFMPEG_BIN" ]; then
     cp "$FFMPEG_BIN" "$APPDIR/usr/bin/ffmpeg"
@@ -67,21 +66,6 @@ else
     ln -sf gallerygrabber.svg "$APPDIR/.DirIcon"
 fi
 
-cat > "$APPDIR/usr/share/metainfo/gallerygrabber.appdata.xml" <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<component type="desktop-application">
-  <id>gallerygrabber.desktop</id>
-  <metadata_license>FSFAP</metadata_license>
-  <project_license>MIT</project_license>
-  <name>GalleryGrabber</name>
-  <summary>Desktop media organizer, viewer, and gallery-dl downloader</summary>
-  <description>
-    <p>GalleryGrabber is a lightweight desktop media organizer, viewer, and gallery-dl downloader built with Python, PySide6, and SQLite.</p>
-  </description>
-  <launchable type="desktop-id">gallerygrabber.desktop</launchable>
-</component>
-EOF
-
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/bash
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -100,5 +84,5 @@ Categories=Utility;Network;
 Terminal=false
 EOF
 
-ARCH=x86_64 "$APPIMAGE_TOOL" "$APPDIR" "$OUT_APPIMAGE"
+ARCH=x86_64 "$APPIMAGE_TOOL" --no-appstream "$APPDIR" "$OUT_APPIMAGE"
 echo "AppImage gerado em: $OUT_APPIMAGE"
