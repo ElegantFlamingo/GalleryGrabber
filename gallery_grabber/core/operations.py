@@ -5,7 +5,8 @@ and deletion synchronized with SQLite database (.gallery/db.sqlite3).
 
 from pathlib import Path
 import shutil
-from PySide6 import QtCore
+import sys
+from PySide6 import QtCore, QtGui
 from gallery_grabber.core.security import sanitize_folder_name, validate_path_containment
 from gallery_grabber.core.database import compute_partial_hash, get_media_type
 from gallery_grabber.core.folder import GalleryFolder
@@ -35,6 +36,20 @@ class ClipboardManager:
         self.items = list(items)
         self.mode = "copy"
         self.source_folder = source_folder
+        paths: list[Path] = []
+        for item in self.items:
+            rel_path = item.get("relative_path", item.get("filename", ""))
+            if not rel_path:
+                continue
+            try:
+                p = (source_folder.path / rel_path).resolve()
+                validate_path_containment(p, source_folder.path)
+                if p.is_file():
+                    paths.append(p)
+            except Exception:
+                continue
+        if paths:
+            publish_files_to_system_clipboard(paths)
 
     def clear(self) -> None:
         self.items = []
@@ -43,6 +58,64 @@ class ClipboardManager:
 
     def has_items(self) -> bool:
         return bool(self.items) and self.mode in ("cut", "copy")
+
+
+def publish_files_to_system_clipboard(paths: list[Path]) -> bool:
+    """Publishes local file URLs to the OS clipboard so files paste directly into Discord/Explorer."""
+    valid = [Path(p).resolve() for p in paths if Path(p).is_file()]
+    if not valid:
+        return False
+    try:
+        cb = QtGui.QGuiApplication.clipboard()
+    except Exception:
+        cb = None
+    if cb is None:
+        return False
+    mime = QtCore.QMimeData()
+    mime.setUrls([QtCore.QUrl.fromLocalFile(str(p)) for p in valid])
+    cb.setMimeData(mime)
+    return True
+
+
+def _trash_paths_windows_batch(paths: list[Path]) -> bool:
+    """Moves multiple files to the Windows Recycle Bin in one Shell operation."""
+    if sys.platform != "win32" or len(paths) <= 1:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _SHFILEOPSTRUCTW(ctypes.Structure):
+            _fields_ = [
+                ("hwnd", wintypes.HWND),
+                ("wFunc", ctypes.c_uint),
+                ("pFrom", wintypes.LPCWSTR),
+                ("pTo", wintypes.LPCWSTR),
+                ("fFlags", ctypes.c_uint16),
+                ("fAnyOperationsAborted", wintypes.BOOL),
+                ("hNameMappings", ctypes.c_void_p),
+                ("lpszProgressTitle", wintypes.LPCWSTR),
+            ]
+
+        FO_DELETE = 0x0003
+        FOF_SILENT = 0x0004
+        FOF_NOCONFIRMATION = 0x0010
+        FOF_ALLOWUNDO = 0x0040
+        FOF_NOERRORUI = 0x0400
+
+        op = _SHFILEOPSTRUCTW()
+        op.hwnd = None
+        op.wFunc = FO_DELETE
+        op.pFrom = "\0".join(str(p) for p in paths) + "\0\0"
+        op.pTo = None
+        op.fFlags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI
+        op.fAnyOperationsAborted = False
+        op.hNameMappings = None
+        op.lpszProgressTitle = None
+        rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+        return rc == 0 and not op.fAnyOperationsAborted
+    except Exception:
+        return False
 
 
 def create_real_subfolder(folder: GalleryFolder, parent_rel_path: str, subfolder_name: str) -> Path:
@@ -97,25 +170,39 @@ def delete_media_items(
     folder: GalleryFolder, items: list[dict], use_trash: bool = True
 ) -> None:
     """
-    Removes files from disk (moving to system trash when enabled) and marks their archive_keys
-    in SQLite as IGNORED_OR_DELETED (so future sync won't redownload them).
+    Removes files from disk (batching Windows Recycle Bin when enabled) and marks their
+    archive_keys in SQLite as IGNORED_OR_DELETED in a single transaction.
     """
+    existing_paths: list[Path] = []
+    ignored_items: list[dict] = []
+
     for item in items:
         rel_path = item.get("relative_path", item.get("filename", ""))
         file_path = (folder.path / rel_path).resolve()
 
-        # Validate containment before deletion
         try:
             validate_path_containment(file_path, folder.path)
             if file_path.is_file():
-                safe_remove_path(file_path, use_trash=use_trash)
+                existing_paths.append(file_path)
         except Exception as e:
             print(f"[Delete] Erro ao apagar {file_path}: {e}")
 
-        # Mark in database as IGNORED_OR_DELETED
-        archive_key = item.get("archive_key")
-        if archive_key:
-            folder.db.mark_as_ignored_or_deleted(archive_key)
+        if item.get("archive_key"):
+            ignored_items.append(item)
+
+    if existing_paths:
+        if use_trash and sys.platform == "win32" and len(existing_paths) > 1:
+            _trash_paths_windows_batch(existing_paths)
+        for p in existing_paths:
+            if p.exists():
+                safe_remove_path(p, use_trash=use_trash)
+
+    if ignored_items:
+        if hasattr(folder.db, "mark_items_as_ignored"):
+            folder.db.mark_items_as_ignored(ignored_items)
+        else:
+            for it in ignored_items:
+                folder.db.mark_as_ignored_or_deleted(it["archive_key"])
 
 
 def delete_real_subfolder(

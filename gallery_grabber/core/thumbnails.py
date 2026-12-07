@@ -8,6 +8,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import uuid
 
@@ -26,6 +27,13 @@ def create_thumbnail_thread_pool(parent: QtCore.QObject | None = None) -> QtCore
     pool.setMaxThreadCount(MAX_THUMB_THREADS)
     pool.setThreadPriority(QtCore.QThread.Priority.LowPriority)
     return pool
+
+
+def _no_window_kwargs() -> dict[str, int]:
+    """Suppresses transient console windows when spawning helper binaries on Windows."""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
 
 
 def _clean_subprocess_env() -> dict[str, str]:
@@ -77,7 +85,14 @@ def generate_video_thumbnail(file_path: Path, output_path: Path) -> bool:
                     "-q:v", "4",
                     str(tmp_out),
                 ]
-                subprocess.run(cmd, env=_clean_subprocess_env(), capture_output=True, timeout=10, check=False)
+                subprocess.run(
+                    cmd,
+                    env=_clean_subprocess_env(),
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                    **_no_window_kwargs(),
+                )
                 if tmp_out.is_file() and tmp_out.stat().st_size > 0:
                     os.replace(tmp_out, output_path)
                     return True

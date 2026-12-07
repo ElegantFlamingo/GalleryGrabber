@@ -142,11 +142,12 @@ def send_desktop_notification(
         notify_bin = shutil.which("notify-send")
         if notify_bin:
             try:
+                run_kwargs: dict = {"capture_output": True, "timeout": 3, "check": False}
+                if sys.platform == "win32":
+                    run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
                 res = subprocess.run(
                     [notify_bin, "-a", "GalleryGrabber", "--", clean_title, clean_msg],
-                    capture_output=True,
-                    timeout=3,
-                    check=False,
+                    **run_kwargs,
                 )
                 return res.returncode == 0
             except Exception:

@@ -350,3 +350,48 @@ def test_multicol_view_multiselect_delete_viewer_prefetch_and_shortcuts_dialog(q
     assert hasattr(sdlg, "lbl_update_repo_info")
     assert "octo-org/GalleryGrabber" in sdlg.lbl_update_repo_info.text()
     sdlg.close()
+
+
+def test_windows_no_window_clipboard_sync_and_batch_delete(qapp, tmp_path, monkeypatch):
+    import sys
+    import gallery_grabber.core.thumbnails as thumb_mod
+    from gallery_grabber.core.operations import ClipboardManager, delete_media_items
+
+    # 1. _no_window_kwargs adds CREATE_NO_WINDOW only on win32
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert thumb_mod._no_window_kwargs() == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    kw = thumb_mod._no_window_kwargs()
+    assert "creationflags" in kw and kw["creationflags"] != 0
+    monkeypatch.undo()
+
+    # 2. ClipboardManager.set_copy writes local file URLs to OS clipboard (for Discord/Explorer paste)
+    lib = tmp_path / "ClipDeleteLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "Galeria", [])
+    f1 = folder.path / "a.png"
+    f2 = folder.path / "b.png"
+    _save_png(f1, 24, 24, "#3A86FF")
+    _save_png(f2, 24, 24, "#FF006E")
+    folder.db.sync_disk_files(folder.path)
+    items = [dict(r) for r in folder.db.get_items(status="PRESENT")]
+
+    cm = ClipboardManager.get_instance()
+    cm.clear()
+    cm.set_copy([items[0]], folder)
+    cb = QtGui.QGuiApplication.clipboard()
+    assert cb is not None
+    expected_copied = (folder.path / items[0]["relative_path"]).resolve()
+    urls = cb.mimeData().urls()
+    assert any(Path(u.toLocalFile()).resolve() == expected_copied for u in urls)
+    cb.clear()
+    cm.clear()
+
+    # 3. delete_media_items removes all files and marks all archive_keys in DB
+    monkeypatch.setattr(QtCore.QFile, "moveToTrash", staticmethod(lambda _p: (False, "")))
+    delete_media_items(folder, items, use_trash=True)
+    assert not f1.exists()
+    assert not f2.exists()
+    for it in items:
+        row = folder.db.get_item_by_key(it["archive_key"])
+        assert row["status"] == "IGNORED_OR_DELETED"

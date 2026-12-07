@@ -74,12 +74,17 @@ def get_gallery_dl_version() -> str:
     if getattr(sys, "frozen", False):
         return "Indisponível (empacotado)"
     try:
+        run_kwargs: dict = {
+            "env": os.environ,
+            "capture_output": True,
+            "text": True,
+            "check": True,
+        }
+        if sys.platform == "win32":
+            run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         res = subprocess.run(
             [sys.executable, "-m", "gallery_dl", "--version"],
-            env=os.environ,
-            capture_output=True,
-            text=True,
-            check=True,
+            **run_kwargs,
         )
         return res.stdout.strip()
     except Exception as e:
@@ -360,11 +365,13 @@ class GalleryDLDownloader(QtCore.QObject):
                 self._handle_tags_marker(line[len(GG_TAGS_PREFIX):])
                 continue
 
-            self.log_received.emit(line)
-
             if line.startswith("#"):
+                clean_msg = line.lstrip("#").strip()
+                self.log_received.emit(f"[Já existe] {clean_msg}" if clean_msg else line)
                 self._drop_skipped_selected_item(line)
                 continue
+
+            self.log_received.emit(line)
 
             # Check if line corresponds to a downloaded file
             # Format: gallery-dl stdout prints the file path on success

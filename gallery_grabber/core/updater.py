@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 
@@ -18,6 +19,13 @@ from PySide6 import QtCore
 from gallery_grabber import __version__
 
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _no_window_kwargs() -> dict[str, int]:
+    """Suppresses transient git console windows on Windows."""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
 
 
 @dataclass(frozen=True)
@@ -71,6 +79,7 @@ def detect_github_repo_from_git(app_root: Path | None = None) -> str:
             capture_output=True,
             text=True,
             timeout=5,
+            **_no_window_kwargs(),
         )
         if res.returncode == 0 and res.stdout.strip():
             return validate_github_repo(res.stdout.strip())
@@ -90,6 +99,7 @@ def _check_git_upstream_updates(app_root: Path, current_version: str, clean_repo
             capture_output=True,
             text=True,
             timeout=15,
+            **_no_window_kwargs(),
         )
         if fetch.returncode != 0:
             return None
@@ -99,6 +109,7 @@ def _check_git_upstream_updates(app_root: Path, current_version: str, clean_repo
             capture_output=True,
             text=True,
             timeout=10,
+            **_no_window_kwargs(),
         )
         if cnt.returncode != 0:
             return None
@@ -222,6 +233,7 @@ def apply_git_update(app_root: Path | None = None) -> tuple[bool, str]:
             capture_output=True,
             text=True,
             timeout=10,
+            **_no_window_kwargs(),
         )
         if rem.returncode != 0 or not rem.stdout.strip():
             return False, "Nenhum repositório remoto (origin) configurado neste git."
@@ -232,6 +244,7 @@ def apply_git_update(app_root: Path | None = None) -> tuple[bool, str]:
             capture_output=True,
             text=True,
             timeout=15,
+            **_no_window_kwargs(),
         )
         if status.returncode != 0:
             return False, f"Erro ao verificar estado do git: {status.stderr.strip()}"
@@ -247,6 +260,7 @@ def apply_git_update(app_root: Path | None = None) -> tuple[bool, str]:
             capture_output=True,
             text=True,
             timeout=60,
+            **_no_window_kwargs(),
         )
         if pull.returncode != 0:
             detail = (pull.stderr or pull.stdout or "").strip()
