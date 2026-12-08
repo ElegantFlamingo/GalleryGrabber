@@ -157,26 +157,31 @@ class SiteAuthRowWidget(QtWidgets.QFrame):
 
         self.setObjectName("siteAuthRow")
 
-        layout = QtWidgets.QHBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(12)
+        root_layout = QtWidgets.QVBoxLayout(self)
+        root_layout.setContentsMargins(12, 10, 12, 10)
+        root_layout.setSpacing(8)
 
-        # Favicon
+        # Top row: Favicon + Site Name + Cookie Details
+        top_row = QtWidgets.QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(10)
+
         self.lbl_favicon = QtWidgets.QLabel(self)
         self.lbl_favicon.setFixedSize(32, 32)
         self.lbl_favicon.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         if not favicon_img.isNull():
             self.lbl_favicon.setPixmap(QtGui.QPixmap.fromImage(favicon_img))
-        layout.addWidget(self.lbl_favicon)
+        top_row.addWidget(self.lbl_favicon, 0, QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignHCenter)
 
-        # Site Name + Details
         info_col = QtWidgets.QVBoxLayout()
-        info_col.setSpacing(2)
+        info_col.setContentsMargins(0, 0, 0, 0)
+        info_col.setSpacing(3)
 
         title_text = f"{site_info['site_name']}  ({site_info['domain']})"
         self.lbl_title = QtWidgets.QLabel(title_text, self)
         self.lbl_title.setObjectName("cardTitle")
         self.lbl_title.setWordWrap(True)
+        self.lbl_title.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignTop)
         self.lbl_title.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Expanding,
             QtWidgets.QSizePolicy.Policy.Preferred,
@@ -198,25 +203,21 @@ class SiteAuthRowWidget(QtWidgets.QFrame):
         self.lbl_details = QtWidgets.QLabel(" • ".join(details_parts), self)
         self.lbl_details.setObjectName("subMutedLabel")
         self.lbl_details.setWordWrap(True)
+        self.lbl_details.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignTop)
         self.lbl_details.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Expanding,
             QtWidgets.QSizePolicy.Policy.Preferred,
         )
         info_col.addWidget(self.lbl_details)
 
-        self.lbl_test_feedback = QtWidgets.QLabel("", self)
-        self.lbl_test_feedback.setObjectName("subMutedLabel")
-        self.lbl_test_feedback.setWordWrap(True)
-        self.lbl_test_feedback.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Expanding,
-            QtWidgets.QSizePolicy.Policy.Preferred,
-        )
-        self.lbl_test_feedback.setVisible(False)
-        info_col.addWidget(self.lbl_test_feedback)
+        top_row.addLayout(info_col, stretch=1)
+        root_layout.addLayout(top_row)
 
-        layout.addLayout(info_col, stretch=1)
+        # Bottom row: Status Badge + Test Session Button
+        bottom_row = QtWidgets.QHBoxLayout()
+        bottom_row.setContentsMargins(0, 0, 0, 0)
+        bottom_row.setSpacing(8)
 
-        # Status Badge
         status = site_info.get("status", "NO_LOGIN")
         status_text = (
             site_info.get("status_label", "")
@@ -231,9 +232,9 @@ class SiteAuthRowWidget(QtWidgets.QFrame):
             QtWidgets.QSizePolicy.Policy.Fixed,
             QtWidgets.QSizePolicy.Policy.Fixed,
         )
-        layout.addWidget(self.lbl_status)
+        bottom_row.addWidget(self.lbl_status)
+        bottom_row.addStretch(1)
 
-        # Test Connection Button
         self.btn_test = QtWidgets.QPushButton(tr("Testar Sessão"), self)
         self.btn_test.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Fixed,
@@ -242,46 +243,56 @@ class SiteAuthRowWidget(QtWidgets.QFrame):
         self.btn_test.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_test.setStyleSheet("padding: 5px 10px; font-size: 11px;")
         self.btn_test.clicked.connect(self.run_connection_test)
-        layout.addWidget(self.btn_test)
+        bottom_row.addWidget(self.btn_test)
+        root_layout.addLayout(bottom_row)
+
+        # Feedback row
+        self.lbl_test_feedback = QtWidgets.QLabel("", self)
+        self.lbl_test_feedback.setObjectName("subMutedLabel")
+        self.lbl_test_feedback.setWordWrap(True)
+        self.lbl_test_feedback.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding,
+            QtWidgets.QSizePolicy.Policy.Preferred,
+        )
+        self.lbl_test_feedback.setVisible(False)
+        root_layout.addWidget(self.lbl_test_feedback)
 
     def preferred_height_for_width(self, width: int) -> int:
-        w = max(220, int(width))
-        lay = self.layout()
-        lay_h = 0
-        if lay is not None:
-            lay.activate()
-            if lay.hasHeightForWidth():
-                lay_h = lay.totalHeightForWidth(w)
-        if lay_h <= 0:
-            lay_h = self.sizeHint().height()
+        self.ensurePolished()
+        self.lbl_title.ensurePolished()
+        self.lbl_details.ensurePolished()
 
-        margins = lay.contentsMargins() if lay is not None else QtCore.QMargins(10, 8, 10, 8)
-        spacing = lay.spacing() if lay is not None else 12
-        status_w = max(self.lbl_status.width(), self.lbl_status.sizeHint().width())
-        btn_w = max(self.btn_test.width(), self.btn_test.sizeHint().width())
-        fixed_w = margins.left() + margins.right() + 32 + status_w + btn_w + (spacing * 3)
-        info_w = max(120, w - fixed_w)
+        w = max(240, int(width))
+        info_w = max(140, w - 24 - 32 - 10 - 6)
 
-        title_h = self.lbl_title.heightForWidth(info_w)
-        if title_h <= 0:
-            title_h = self.lbl_title.sizeHint().height()
-        details_h = self.lbl_details.heightForWidth(info_w)
-        if details_h <= 0:
-            details_h = self.lbl_details.sizeHint().height()
+        title_h = max(
+            self.lbl_title.heightForWidth(info_w),
+            self.lbl_title.fontMetrics().height() + 2,
+        )
+        details_h = max(
+            self.lbl_details.heightForWidth(info_w),
+            self.lbl_details.fontMetrics().height() + 2,
+        )
+        self.lbl_title.setMinimumHeight(title_h)
+        self.lbl_details.setMinimumHeight(details_h)
+
         fb_h = 0
         if not self.lbl_test_feedback.isHidden():
-            fb_h = self.lbl_test_feedback.heightForWidth(info_w)
-            if fb_h <= 0:
-                fb_h = self.lbl_test_feedback.sizeHint().height()
-            fb_h += 2
+            self.lbl_test_feedback.ensurePolished()
+            fb_w = max(160, w - 24 - 6)
+            fb_h = max(
+                self.lbl_test_feedback.heightForWidth(fb_w),
+                self.lbl_test_feedback.fontMetrics().height() + 2,
+            )
+            self.lbl_test_feedback.setMinimumHeight(fb_h)
 
-        text_col_h = margins.top() + margins.bottom() + title_h + 2 + details_h + fb_h
-        right_h = margins.top() + margins.bottom() + max(
-            32,
+        top_h = max(32, title_h + 3 + details_h)
+        bottom_h = max(
             self.lbl_status.sizeHint().height(),
             self.btn_test.sizeHint().height(),
+            26,
         )
-        return max(64, lay_h + 6, text_col_h + 4, right_h + 4)
+        return 20 + top_h + 8 + bottom_h + (8 + fb_h if fb_h else 0) + 6
 
     def update_favicon(self, img: QtGui.QImage) -> None:
         if self._closing or img.isNull():
@@ -672,7 +683,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self.sites_list = QtWidgets.QListWidget(self._auth_right_container)
         self.sites_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
         self.sites_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sites_list.setUniformItemSizes(False)
+        self.sites_list.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
+        self.sites_list.setStyleSheet("QListWidget::item { padding: 0px; margin: 0px; background: transparent; }")
         self.sites_list.setSpacing(6)
+        self.sites_list.viewport().installEventFilter(self)
         right_col.addWidget(self.sites_list, stretch=1)
 
         self._auth_columns.addWidget(self._auth_right_container, stretch=6)
@@ -1493,7 +1508,7 @@ class SettingsDialog(QtWidgets.QDialog):
             row_widget = SiteAuthRowWidget(s, icon_img, parent=self.sites_list)
             row_widget.layout_height_changed.connect(self._sync_site_row_heights)
             item = QtWidgets.QListWidgetItem(self.sites_list)
-            avail_w = max(240, self.sites_list.viewport().width() - 4)
+            avail_w = max(240, self.sites_list.viewport().width() - (self.sites_list.spacing() * 2) - 4)
             item.setSizeHint(QtCore.QSize(avail_w, row_widget.preferred_height_for_width(avail_w)))
             self.sites_list.addItem(item)
             self.sites_list.setItemWidget(item, row_widget)
@@ -1514,7 +1529,7 @@ class SettingsDialog(QtWidgets.QDialog):
     def _sync_site_row_heights(self) -> None:
         if self._closing or not hasattr(self, "sites_list"):
             return
-        avail_w = max(240, self.sites_list.viewport().width() - 4)
+        avail_w = max(240, self.sites_list.viewport().width() - (self.sites_list.spacing() * 2) - 4)
         for i in range(self.sites_list.count()):
             item = self.sites_list.item(i)
             row = self.sites_list.itemWidget(item) if item is not None else None
@@ -1611,6 +1626,19 @@ class SettingsDialog(QtWidgets.QDialog):
             self._auth_columns.setStretch(1, 6)
             self.sites_list.setMinimumHeight(0)
         self._sync_site_row_heights()
+
+    def eventFilter(self, watched, event) -> bool:
+        if (
+            hasattr(self, "sites_list")
+            and watched is self.sites_list.viewport()
+            and event.type() == QtCore.QEvent.Type.Resize
+        ):
+            self._sync_site_row_heights()
+        return super().eventFilter(watched, event)
+
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        super().showEvent(event)
+        QtCore.QTimer.singleShot(0, self._sync_site_row_heights)
 
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
         super().resizeEvent(event)
