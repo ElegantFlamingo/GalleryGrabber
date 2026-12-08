@@ -22,10 +22,18 @@ _FFMPEG_SEMAPHORE = threading.Semaphore(2)
 
 
 def create_thumbnail_thread_pool(parent: QtCore.QObject | None = None) -> QtCore.QThreadPool:
-    """Creates a bounded, low-priority QThreadPool so thumbnail workers never starve the OS or UI."""
+    """Creates a bounded, low-priority QThreadPool so heavy thumbnail generation never starves the OS or UI."""
     pool = QtCore.QThreadPool(parent)
     pool.setMaxThreadCount(MAX_THUMB_THREADS)
     pool.setThreadPriority(QtCore.QThread.Priority.LowPriority)
+    return pool
+
+
+def create_thumb_cache_thread_pool(parent: QtCore.QObject | None = None) -> QtCore.QThreadPool:
+    """Creates a higher-priority QThreadPool dedicated to decoding already-cached disk thumbnails."""
+    pool = QtCore.QThreadPool(parent)
+    pool.setMaxThreadCount(min(6, max(2, os.cpu_count() or 4)))
+    pool.setThreadPriority(QtCore.QThread.Priority.NormalPriority)
     return pool
 
 
@@ -156,6 +164,7 @@ def generate_image_thumbnail(file_path: Path, output_path: Path) -> bool:
 class ThumbnailWorkerSignals(QtCore.QObject):
     finished = QtCore.Signal(str, str)            # archive_key, thumb_path
     image_ready = QtCore.Signal(str, QtGui.QImage) # archive_key, decoded QImage
+    skipped = QtCore.Signal(str)                   # archive_key
 
 
 class ThumbnailWorker(QtCore.QRunnable):
@@ -165,20 +174,39 @@ class ThumbnailWorker(QtCore.QRunnable):
         media_file: Path,
         thumbs_dir: Path,
         cancel_event: threading.Event | None = None,
+        target_size: QtCore.QSize | None = None,
+        should_skip=None,
     ):
         super().__init__()
         self.archive_key = archive_key
         self.media_file = Path(media_file)
         self.thumbs_dir = Path(thumbs_dir)
         self.cancel_event = cancel_event
+        self.target_size = target_size
+        self.should_skip = should_skip
         self.signals = ThumbnailWorkerSignals()
 
     def _is_cancelled(self) -> bool:
         return self.cancel_event is not None and self.cancel_event.is_set()
 
+    def _should_abort_for_viewport(self) -> bool:
+        if self._is_cancelled():
+            return True
+        if callable(self.should_skip):
+            try:
+                if self.should_skip():
+                    try:
+                        self.signals.skipped.emit(self.archive_key)
+                    except RuntimeError:
+                        pass
+                    return True
+            except Exception:
+                return False
+        return False
+
     @QtCore.Slot()
     def run(self) -> None:
-        if self._is_cancelled():
+        if self._should_abort_for_viewport():
             return
         thumb_name = get_thumb_filename(self.archive_key, self.media_file.name)
         thumb_path = self.thumbs_dir / thumb_name
@@ -190,12 +218,26 @@ class ThumbnailWorker(QtCore.QRunnable):
             elif ext in VIDEO_EXTENSIONS:
                 generate_video_thumbnail(self.media_file, thumb_path)
 
-        if self._is_cancelled():
+        if self._should_abort_for_viewport():
             return
         if thumb_path.exists():
             img = QtGui.QImage(str(thumb_path))
-            if self._is_cancelled():
+            if self._should_abort_for_viewport():
                 return
+            if (
+                not img.isNull()
+                and self.target_size is not None
+                and self.target_size.isValid()
+                and self.target_size.width() > 0
+                and self.target_size.height() > 0
+            ):
+                img = img.scaled(
+                    self.target_size,
+                    QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+                    QtCore.Qt.TransformationMode.SmoothTransformation,
+                )
+                if self._should_abort_for_viewport():
+                    return
             try:
                 if not img.isNull():
                     self.signals.image_ready.emit(self.archive_key, img)

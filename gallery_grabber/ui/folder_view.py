@@ -3,7 +3,7 @@ Folder explorer: supports real subfolders with Drag & Drop, multi-selection (Ctr
 cut/copy/paste/delete context menus, and fast dropdown sorting and filtering.
 """
 
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 import json
 import threading
@@ -32,7 +32,12 @@ from gallery_grabber.core.operations import (
     rename_real_subfolder,
     execute_paste
 )
-from gallery_grabber.core.thumbnails import ThumbnailWorker, get_thumb_filename, generate_video_thumbnail
+from gallery_grabber.core.thumbnails import (
+    ThumbnailWorker,
+    create_thumb_cache_thread_pool,
+    generate_video_thumbnail,
+    get_thumb_filename,
+)
 from gallery_grabber.ui.inspector import format_bytes
 from gallery_grabber.ui.theme import create_styled_menu, get_accent_color, is_dark_theme
 from gallery_grabber.ui.icons import get_icon, get_pixmap
@@ -634,6 +639,30 @@ class FolderCard(QtWidgets.QFrame):
         fm = QtGui.QFontMetrics(self.title_lbl.font())
         self.title_lbl.setText(fm.elidedText(self.folder.title, QtCore.Qt.TextElideMode.ElideRight, max(40, w - 12)))
 
+    def refresh_stats_and_cover(self) -> None:
+        """Refreshes only this FolderCard's stats, title, and cover in place without rebuilding the grid."""
+        stats = self.folder.get_stats()
+        cache_key = (self.folder.path.resolve(), int(stats["total_files"]), int(stats["total_size"]))
+        if self._cover_cache is not None and cache_key in self._cover_cache:
+            cover_pix = self._cover_cache[cache_key]
+            cover_meta = None
+        else:
+            cover_pix, cover_meta = self._load_cover_pixmap()
+            if self._cover_cache is not None and (cover_pix is not None or stats["total_files"] == 0):
+                self._cover_cache[cache_key] = cover_pix
+        self.cover_canvas.set_cover(cover_pix, stats["total_files"], stats["total_size"])
+        if cover_pix is None and cover_meta and cover_meta[2] == "video":
+            self._schedule_async_video_cover(cover_meta[0], cover_meta[1], stats)
+        if hasattr(self, "sync_icon_badge") and self.sync_icon_badge is not None:
+            self.sync_icon_badge.setVisible(self.folder.auto_sync_enabled)
+        self.title_lbl.setToolTip(
+            f"{self.folder.title} ({format_file_count(stats['total_files'])} · {format_bytes(stats['total_size'])})"
+        )
+        fm = QtGui.QFontMetrics(self.title_lbl.font())
+        self.title_lbl.setText(
+            fm.elidedText(self.folder.title, QtCore.Qt.TextElideMode.ElideRight, max(40, self.card_width - 12))
+        )
+
     def set_selected(self, selected: bool) -> None:
         self.cover_canvas.set_selected(selected)
 
@@ -1022,12 +1051,14 @@ class MediaCard(QtWidgets.QFrame):
         layout.addWidget(self.size_lbl)
 
     def set_card_width(self, card_width: int) -> None:
-        self.card_width = max(120, min(360, int(card_width)))
-        card_height = int(self.card_width * 1.16)
-        thumb_w = self.card_width - 16
-        thumb_h = int(self.card_width * 0.74)
-        self.setFixedSize(self.card_width, card_height)
-        self.thumb_lbl.setFixedSize(thumb_w, thumb_h)
+        clamped = max(120, min(360, int(card_width)))
+        thumb_w = clamped - 16
+        thumb_h = int(clamped * 0.74)
+        if self.card_width != clamped or self.width() != clamped:
+            self.card_width = clamped
+            card_height = int(clamped * 1.16)
+            self.setFixedSize(clamped, card_height)
+            self.thumb_lbl.setFixedSize(thumb_w, thumb_h)
         fm = QtGui.QFontMetrics(self.name_lbl.font())
         self.name_lbl.setText(fm.elidedText(self.item.get("filename", ""), QtCore.Qt.TextElideMode.ElideRight, thumb_w))
         if self._raw_pixmap and not self._raw_pixmap.isNull():
@@ -1084,17 +1115,72 @@ class MediaCard(QtWidgets.QFrame):
     def _apply_scaled_pixmap(self) -> None:
         if not self._raw_pixmap or self._raw_pixmap.isNull():
             return
-        scaled = self._raw_pixmap.scaled(
-            self.thumb_lbl.size(),
-            QtCore.Qt.AspectRatioMode.KeepAspectRatio,
-            QtCore.Qt.TransformationMode.SmoothTransformation,
-        )
+        target_sz = self.thumb_lbl.size()
+        pw, ph = self._raw_pixmap.width(), self._raw_pixmap.height()
+        tw, th = target_sz.width(), target_sz.height()
+        # Skip expensive UI-thread SmoothTransformation when worker/LRU already delivered target-sized bitmap
+        if (
+            tw > 0
+            and th > 0
+            and pw <= tw
+            and ph <= th
+            and (abs(pw - tw) <= 2 or abs(ph - th) <= 2)
+        ):
+            scaled = self._raw_pixmap
+        else:
+            scaled = self._raw_pixmap.scaled(
+                target_sz,
+                QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+                QtCore.Qt.TransformationMode.SmoothTransformation,
+            )
         self.thumb_lbl.setText("")
         self.thumb_lbl.setPixmap(scaled)
 
     def set_pixmap(self, pixmap: QtGui.QPixmap) -> None:
         self._raw_pixmap = pixmap
         self._apply_scaled_pixmap()
+
+    def rebind(
+        self,
+        item: dict,
+        folder_root: Path,
+        card_width: int,
+        *,
+        is_selected: bool = False,
+        clipboard_mode: str | None = None,
+        cached_pixmap: QtGui.QPixmap | None = None,
+    ) -> None:
+        """Reuses an existing MediaCard widget for another media item during virtual viewport scrolling."""
+        self.item = item
+        self.folder_root = Path(folder_root)
+        self._hovered = False
+        self.drag_start_pos = None
+        self._defer_click_on_release = False
+
+        ext_text = f".{str(item.get('extension') or '').lstrip('.').upper()}"
+        self.ext_badge.setText(ext_text)
+        filename = str(item.get("filename") or "")
+        self.name_lbl.setToolTip(filename)
+        self.size_lbl.setText(format_bytes(item.get("file_size", 0)))
+        self.unseen_dot.setVisible(False)
+        self.set_favorite_visual(bool(item.get("is_favorite", 0)))
+
+        if cached_pixmap is not None and not cached_pixmap.isNull():
+            self._raw_pixmap = cached_pixmap
+        else:
+            self._raw_pixmap = None
+            self.thumb_lbl.setPixmap(QtGui.QPixmap())
+            mtype = item.get("media_type", "image")
+            if mtype == "video":
+                self.thumb_lbl.setText("VÍDEO")
+            elif mtype == "gif":
+                self.thumb_lbl.setText("GIF")
+            else:
+                self.thumb_lbl.setText("IMAGEM")
+
+        self.set_card_width(card_width)
+        self.is_selected = bool(is_selected)
+        self.set_clipboard_state(clipboard_mode)
 
     def set_favorite_visual(self, is_fav: bool) -> None:
         self.item["is_favorite"] = 1 if is_fav else 0
@@ -1236,6 +1322,9 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self.displayed_folders: list[GalleryFolder] = []
         self.folder_cards: list[FolderCard] = []
         self._folder_cover_cache: dict[tuple[Path, int, int], QtGui.QPixmap | None] = {}
+        self._library_built_paths: list[Path] = []
+        self._library_dirty: bool = True
+        self._library_cols_built: int = 0
         self.selected_folder_paths: set[Path] = set()
         self._last_clicked_folder_path: Path | None = None
         self._slideshow_order: str = "current"
@@ -1249,6 +1338,12 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self.selected_archive_keys: set[str] = set()
         self.selected_subfolders: set[str] = set()
         self.media_cards: dict[str, MediaCard] = {}
+        self._mounted_by_index: dict[int, MediaCard] = {}
+        self._recycled_media_cards: list[MediaCard] = []
+        self._visible_thumb_keys: set[str] = set()
+        self._thumb_cache_pool = create_thumb_cache_thread_pool(self)
+        self._thumb_lru: OrderedDict[tuple[Path, str, int, int], QtGui.QPixmap] = OrderedDict()
+        self._thumb_lru_max: int = 450
         self.subfolder_cards: dict[str, RealSubfolderCard] = {}
         self.pending_thumbnails: set[str] = set()
         self.card_width: int = 180
@@ -1271,20 +1366,31 @@ class FolderExplorerWidget(QtWidgets.QWidget):
 
         self._visible_thumb_timer = QtCore.QTimer(self)
         self._visible_thumb_timer.setSingleShot(True)
-        self._visible_thumb_timer.setInterval(40)
+        self._visible_thumb_timer.setInterval(25)
         self._visible_thumb_timer.timeout.connect(self._request_visible_thumbnails)
 
-        self._scroll_batch_timer = QtCore.QTimer(self)
-        self._scroll_batch_timer.setSingleShot(True)
-        self._scroll_batch_timer.setInterval(16)
-        self._scroll_batch_timer.timeout.connect(self._on_scroll_batch_tick)
-
-        self._thumb_paint_queue: deque[tuple[str, QtGui.QImage | str]] = deque()
+        self._thumb_paint_queue: deque[tuple[str, QtGui.QImage | str, tuple[Path, str, int, int] | None]] = deque()
         self._thumb_paint_timer = QtCore.QTimer(self)
         self._thumb_paint_timer.setInterval(16)
         self._thumb_paint_timer.timeout.connect(self._drain_thumb_paint_queue)
 
         self.setup_ui()
+
+    @property
+    def scroll(self) -> QtWidgets.QScrollArea:
+        return self._folder_scroll if self.current_folder is not None else self._library_scroll
+
+    @property
+    def grid_container(self) -> QtWidgets.QWidget:
+        return self._folder_container if self.current_folder is not None else self._library_container
+
+    @property
+    def _grid_outer_layout(self) -> QtWidgets.QVBoxLayout:
+        return self._folder_outer_layout if self.current_folder is not None else self._library_outer_layout
+
+    @property
+    def flow_layout(self) -> QtWidgets.QGridLayout:
+        return self._folder_flow_layout if self.current_folder is not None else self._library_flow_layout
 
     @property
     def selected_keys(self) -> set[str]:
@@ -1543,18 +1649,32 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         cb_layout.addWidget(self.btn_clipboard_clear)
         root_layout.addWidget(self.clipboard_banner)
 
-        # Scroll Area for Grid
-        self.scroll = QtWidgets.QScrollArea(self)
-        self.scroll.setObjectName("transparentScroll")
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        self.scroll.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
-        self.scroll.customContextMenuRequested.connect(self.show_context_menu)
+        # Dual-page stack: Page 0 = persistent Library Home, Page 1 = virtualized Folder media grid
+        self._view_stack = QtWidgets.QStackedWidget(self)
 
-        self._init_grid_container()
-        self.scroll.viewport().installEventFilter(self)
-        self.scroll.verticalScrollBar().valueChanged.connect(self._on_scroll_value_changed)
-        root_layout.addWidget(self.scroll, stretch=1)
+        self._library_scroll = QtWidgets.QScrollArea(self._view_stack)
+        self._library_scroll.setObjectName("transparentScroll")
+        self._library_scroll.setWidgetResizable(True)
+        self._library_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self._library_scroll.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self._library_scroll.customContextMenuRequested.connect(self.show_context_menu)
+        self._init_library_grid_container()
+        self._library_scroll.viewport().installEventFilter(self)
+        self._view_stack.addWidget(self._library_scroll)
+
+        self._folder_scroll = QtWidgets.QScrollArea(self._view_stack)
+        self._folder_scroll.setObjectName("transparentScroll")
+        self._folder_scroll.setWidgetResizable(True)
+        self._folder_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self._folder_scroll.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self._folder_scroll.customContextMenuRequested.connect(self.show_context_menu)
+        self._init_folder_grid_container()
+        self._folder_scroll.viewport().installEventFilter(self)
+        self._folder_scroll.verticalScrollBar().valueChanged.connect(self._on_scroll_value_changed)
+        self._view_stack.addWidget(self._folder_scroll)
+
+        self._view_stack.setCurrentIndex(0)
+        root_layout.addWidget(self._view_stack, stretch=1)
 
         # Floating/Bottom Dynamic Selection & Ephemeral Slideshow Basket Bar
         self.selection_bar = QtWidgets.QFrame(self)
@@ -1758,17 +1878,33 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         sub_row_height = RealSubfolderCard.height_for_width(self.card_width)
         return (sub_only_rows * sub_row_height) + (media_rows * card_height) + max(0, total_rows - 1) * spacing
 
+    def _compute_media_y_offset(self, cols: int) -> int:
+        sub_count = len(self.subfolder_cards) + (1 if self.add_subfolder_card else 0)
+        if sub_count <= 0 or cols <= 0:
+            return 0
+        sub_rows = (sub_count + cols - 1) // cols
+        sub_row_h = RealSubfolderCard.height_for_width(self.card_width)
+        spacing = self._grid_vertical_spacing()
+        return (sub_rows * sub_row_h) + (sub_rows * spacing)
+
     def _compute_total_grid_height(self, cols: int | None = None) -> int:
         if not self.current_folder:
             return 0
-        cols = cols or self.get_columns_count()
+        cols = max(1, cols or self.get_columns_count())
         sub_count = len(self.subfolder_cards) + (1 if self.add_subfolder_card else 0)
         media_count = len(self.displayed_items)
-        total_slots = sub_count + media_count
-        return self._compute_rows_height(total_slots, sub_count, media_count > 0, cols)
+        spacing = self._grid_vertical_spacing()
+        sub_rows = (sub_count + cols - 1) // cols if sub_count > 0 else 0
+        sub_row_h = RealSubfolderCard.height_for_width(self.card_width)
+        if media_count <= 0:
+            return (sub_rows * sub_row_h + max(0, sub_rows - 1) * spacing) if sub_rows > 0 else 0
+        media_y_offset = (sub_rows * sub_row_h + sub_rows * spacing) if sub_rows > 0 else 0
+        media_rows = (media_count + cols - 1) // cols
+        card_h = int(self.card_width * 1.16)
+        return media_y_offset + (media_rows * card_h) + max(0, media_rows - 1) * spacing
 
     def _update_virtual_grid_height(self, cols: int | None = None) -> None:
-        self.grid_container.setMinimumHeight(self._compute_total_grid_height(cols=cols))
+        self._folder_container.setMinimumHeight(self._compute_total_grid_height(cols=cols))
 
     def _update_controls_bar_density(self) -> None:
         if not hasattr(self, "controls_bar"):
@@ -1817,20 +1953,45 @@ class FolderExplorerWidget(QtWidgets.QWidget):
             self.btn_sel_clear.setIcon(get_icon("close", size=14))
         self.grid_container.update()
 
-    def _init_grid_container(self) -> None:
-        self.grid_container = QtWidgets.QWidget()
-        self._grid_outer_layout = QtWidgets.QVBoxLayout(self.grid_container)
-        self._grid_outer_layout.setContentsMargins(0, 0, 0, 0)
-        self._grid_outer_layout.setSpacing(12)
+    def _init_library_grid_container(self) -> None:
+        self._library_container = QtWidgets.QWidget()
+        self._library_outer_layout = QtWidgets.QVBoxLayout(self._library_container)
+        self._library_outer_layout.setContentsMargins(0, 0, 0, 0)
+        self._library_outer_layout.setSpacing(12)
 
-        self.flow_layout = QtWidgets.QGridLayout()
-        self.flow_layout.setContentsMargins(0, 0, 0, 0)
-        self.flow_layout.setSpacing(14)
-        self.flow_layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
-        self._grid_outer_layout.addLayout(self.flow_layout)
+        self._library_flow_layout = QtWidgets.QGridLayout()
+        self._library_flow_layout.setContentsMargins(0, 0, 0, 0)
+        self._library_flow_layout.setSpacing(14)
+        self._library_flow_layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
+        self._library_outer_layout.addLayout(self._library_flow_layout)
 
-        self.scroll.setWidget(self.grid_container)
-        self.grid_container.installEventFilter(self)
+        self._library_scroll.setWidget(self._library_container)
+        self._library_container.installEventFilter(self)
+
+    def _init_folder_grid_container(self) -> None:
+        self._folder_container = QtWidgets.QWidget()
+        self._folder_outer_layout = QtWidgets.QVBoxLayout(self._folder_container)
+        self._folder_outer_layout.setContentsMargins(0, 0, 0, 0)
+        self._folder_outer_layout.setSpacing(12)
+
+        self._folder_flow_layout = QtWidgets.QGridLayout()
+        self._folder_flow_layout.setContentsMargins(0, 0, 0, 0)
+        self._folder_flow_layout.setSpacing(14)
+        self._folder_flow_layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
+        self._folder_outer_layout.addLayout(self._folder_flow_layout)
+
+        self._folder_scroll.setWidget(self._folder_container)
+        self._folder_container.installEventFilter(self)
+
+    def invalidate_library_cache(self, folder: GalleryFolder | None = None) -> None:
+        """Marks persistent Library Home dirty, or refreshes a single mounted FolderCard in place."""
+        if folder is not None:
+            target_path = folder.path.resolve()
+            for fcard in self.folder_cards:
+                if fcard.folder.path.resolve() == target_path:
+                    fcard.refresh_stats_and_cover()
+                    return
+        self._library_dirty = True
 
     def _clear_empty_state_label(self) -> None:
         if self.empty_state_label is not None:
@@ -2088,10 +2249,16 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         if self.current_folder is not None and self.displayed_items:
             self._visible_thumb_timer.start()
 
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        self._thumb_cancel_event.set()
+        self._thumb_cache_pool.waitForDone(500)
+        super().closeEvent(event)
+
     def realign_grid(self) -> None:
         self._update_controls_bar_density()
         if not self.current_folder:
             cols, fitted_w = self._compute_folder_grid_metrics()
+            self._library_cols_built = cols
             home_cards: list[QtWidgets.QWidget] = []
             if self.add_folder_card is not None:
                 self.add_folder_card.set_folder_card_size(fitted_w)
@@ -2101,92 +2268,169 @@ class FolderExplorerWidget(QtWidgets.QWidget):
                 home_cards.append(fcard)
             if not home_cards:
                 return
-            for idx, card in enumerate(home_cards):
-                row = idx // cols
-                col = idx % cols
-                self.flow_layout.addWidget(card, row, col)
+            self._library_container.setUpdatesEnabled(False)
+            try:
+                for idx, card in enumerate(home_cards):
+                    row = idx // cols
+                    col = idx % cols
+                    self._library_flow_layout.addWidget(card, row, col)
+            finally:
+                self._library_container.setUpdatesEnabled(True)
             return
         cols, fitted_w = self._compute_grid_metrics()
         self.card_width = fitted_w
-        for scard in self.subfolder_cards.values():
-            if scard.card_width != fitted_w:
-                scard.set_card_width(fitted_w)
-        if self.add_subfolder_card is not None and self.add_subfolder_card.card_width != fitted_w:
-            self.add_subfolder_card.set_card_width(fitted_w)
-        for card in self.media_cards.values():
-            if card.card_width != fitted_w:
-                card.set_card_width(fitted_w)
-        slot_idx = 0
-        if self.add_subfolder_card is not None:
-            row = slot_idx // cols
-            col = slot_idx % cols
-            self.flow_layout.addWidget(self.add_subfolder_card, row, col)
-            slot_idx += 1
-        for scard in self.subfolder_cards.values():
-            row = slot_idx // cols
-            col = slot_idx % cols
-            self.flow_layout.addWidget(scard, row, col)
-            slot_idx += 1
-        for card in self.media_cards.values():
-            row = slot_idx // cols
-            col = slot_idx % cols
-            self.flow_layout.addWidget(card, row, col)
-            slot_idx += 1
+        self._folder_container.setUpdatesEnabled(False)
+        try:
+            for scard in self.subfolder_cards.values():
+                if scard.card_width != fitted_w:
+                    scard.set_card_width(fitted_w)
+            if self.add_subfolder_card is not None and self.add_subfolder_card.card_width != fitted_w:
+                self.add_subfolder_card.set_card_width(fitted_w)
+            slot_idx = 0
+            if self.add_subfolder_card is not None:
+                self._folder_flow_layout.addWidget(self.add_subfolder_card, slot_idx // cols, slot_idx % cols)
+                slot_idx += 1
+            for scard in self.subfolder_cards.values():
+                self._folder_flow_layout.addWidget(scard, slot_idx // cols, slot_idx % cols)
+                slot_idx += 1
+        finally:
+            self._folder_container.setUpdatesEnabled(True)
         self._update_virtual_grid_height(cols=cols)
+        self._update_virtual_viewport(cols=cols, force_thumb_refresh=True)
 
-    def clear_grid(self, preserve_selection: bool = False) -> None:
+    def _unmount_all_media_cards(self) -> None:
+        """Hides and returns all mounted virtual media cards to the recycle pool in O(viewport_size)."""
+        self.media_cards.clear()
+        self._visible_thumb_keys.clear()
+        self._rendered_media_count = 0
+        if not self._mounted_by_index:
+            return
+        for card in self._mounted_by_index.values():
+            card.hide()
+            if len(self._recycled_media_cards) < 80:
+                self._recycled_media_cards.append(card)
+            else:
+                card.setParent(None)
+                card.deleteLater()
+        self._mounted_by_index.clear()
+
+    @staticmethod
+    def _clear_layout_widgets(layout: QtWidgets.QLayout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+    def _clear_folder_page(self, preserve_selection: bool = False) -> None:
         self._thumb_cancel_event.set()
         self._thumb_cancel_event = threading.Event()
-        self._scroll_batch_timer.stop()
         self._visible_thumb_timer.stop()
         self._thumb_paint_timer.stop()
         self._thumb_paint_queue.clear()
-        self.folder_cards.clear()
-        self.media_cards.clear()
+        self.pending_thumbnails.clear()
+        self._unmount_all_media_cards()
         self.subfolder_cards.clear()
-        self.add_folder_card = None
         self.add_subfolder_card = None
+        if self.empty_state_label is not None and self.empty_state_label.parentWidget() is self._folder_container:
+            self._folder_outer_layout.removeWidget(self.empty_state_label)
+            self.empty_state_label.hide()
+            self.empty_state_label.setParent(None)
+            self.empty_state_label.deleteLater()
+            self.empty_state_label = None
+        self._folder_container.setUpdatesEnabled(False)
+        try:
+            self._clear_layout_widgets(self._folder_flow_layout)
+        finally:
+            self._folder_container.setUpdatesEnabled(True)
+        self._folder_container.setMinimumHeight(0)
+        self._media_start_slot = 0
+        if not preserve_selection:
+            self.selected_archive_keys.clear()
+            self.selected_subfolders.clear()
+            self.last_clicked_key = None
+        self._update_delete_button_state()
+
+    def clear_grid(self, preserve_selection: bool = False) -> None:
+        if self.current_folder is not None:
+            self._clear_folder_page(preserve_selection=preserve_selection)
+            return
+        self._thumb_cancel_event.set()
+        self._thumb_cancel_event = threading.Event()
+        self._visible_thumb_timer.stop()
+        self._thumb_paint_timer.stop()
+        self._thumb_paint_queue.clear()
+        self.pending_thumbnails.clear()
+        self._unmount_all_media_cards()
+        self.folder_cards.clear()
+        self.add_folder_card = None
+        self._library_built_paths = []
+        self._library_dirty = True
+        self._library_cols_built = 0
         if not preserve_selection:
             self.selected_archive_keys.clear()
             self.selected_subfolders.clear()
             self.selected_folder_paths.clear()
             self._last_clicked_folder_path = None
             self.last_clicked_key = None
-        self.pending_thumbnails.clear()
-        self._rendered_media_count = 0
-        self._media_start_slot = 0
-        if self.flow_layout.count() > 0 or self.empty_state_label is not None:
-            # Swap container widget cleanly in O(1) instead of removing thousands of grid children one by one
-            old_container = self.scroll.takeWidget()
-            self.empty_state_label = None
-            self._init_grid_container()
-            if old_container is not None:
-                old_container.removeEventFilter(self)
-                old_container.setUpdatesEnabled(False)
-                old_container.hide()
-                old_container.setParent(None)
-                old_container.deleteLater()
-        else:
-            self.empty_state_label = None
-            self.grid_container.setMinimumHeight(0)
+        self._library_container.setUpdatesEnabled(False)
+        try:
+            self._clear_layout_widgets(self._library_flow_layout)
+        finally:
+            self._library_container.setUpdatesEnabled(True)
         self._update_delete_button_state()
 
     def show_folders(self, folders: list[GalleryFolder]) -> None:
+        self._thumb_cancel_event.set()
+        self._thumb_cancel_event = threading.Event()
+        self._visible_thumb_timer.stop()
+        self._thumb_paint_timer.stop()
+        self._thumb_paint_queue.clear()
+        self.pending_thumbnails.clear()
+        self._unmount_all_media_cards()
+
         self.current_folder = None
         self.current_rel_subfolder = ""
         self._rendered_context = (None, "")
         self.controls_bar.setVisible(False)
         if hasattr(self, "library_size_bar"):
             self.library_size_bar.setVisible(True)
-        self.clear_grid()
         self.displayed_items = []
+        self.displayed_folders = list(folders)
+        self.selected_archive_keys.clear()
+        self.selected_subfolders.clear()
+        self.last_clicked_key = None
+        if self._rubber_band is not None:
+            self._rubber_band.hide()
+        self._rb_origin = None
+
+        self._view_stack.setCurrentIndex(0)
+
+        new_paths = [f.path.resolve() for f in folders]
+        cols, fitted_w = self._compute_folder_grid_metrics()
+
+        # Instant O(1) return to Library Home when FolderCard set is unchanged
+        if not self._library_dirty and self._library_built_paths == new_paths and self.add_folder_card is not None:
+            self.selected_folder_paths.clear()
+            self._last_clicked_folder_path = None
+            for fcard in self.folder_cards:
+                fcard.set_selected(False)
+            self.selection_cleared.emit()
+            self._update_delete_button_state()
+            if cols != self._library_cols_built or fitted_w != self.add_folder_card.width():
+                self.realign_grid()
+            self._sync_clipboard_visuals()
+            return
+
+        self.clear_grid()
         self.displayed_folders = list(folders)
         self.selection_cleared.emit()
 
-        cols, fitted_w = self._compute_folder_grid_metrics()
         cover_h = int(round(fitted_w * (FOLDER_COVER_HEIGHT / FOLDER_CARD_WIDTH)))
         card_h = cover_h + (FOLDER_CARD_HEIGHT - FOLDER_COVER_HEIGHT)
-        self.grid_container.setUpdatesEnabled(False)
+        self._library_container.setUpdatesEnabled(False)
         try:
             self.add_folder_card = SkeletonFolderCard(
                 "Adicionar Pasta",
@@ -2197,17 +2441,17 @@ class FolderExplorerWidget(QtWidgets.QWidget):
                 canvas_height=cover_h,
                 accept_folder_drops=True,
                 show_title=False,
-                parent=self.grid_container,
+                parent=self._library_container,
             )
             self.add_folder_card.clicked.connect(self.add_folder_requested.emit)
             self.add_folder_card.external_folders_dropped.connect(self.external_folders_dropped.emit)
-            self.flow_layout.addWidget(self.add_folder_card, 0, 0)
+            self._library_flow_layout.addWidget(self.add_folder_card, 0, 0)
 
             for idx, f in enumerate(folders):
                 slot_idx = idx + 1
                 card = FolderCard(
                     f,
-                    self.grid_container,
+                    self._library_container,
                     card_width=fitted_w,
                     thread_pool=self.thread_pool,
                     cover_cache=self._folder_cover_cache,
@@ -2226,9 +2470,12 @@ class FolderExplorerWidget(QtWidgets.QWidget):
                 self.folder_cards.append(card)
                 row = slot_idx // cols
                 col = slot_idx % cols
-                self.flow_layout.addWidget(card, row, col)
+                self._library_flow_layout.addWidget(card, row, col)
         finally:
-            self.grid_container.setUpdatesEnabled(True)
+            self._library_container.setUpdatesEnabled(True)
+        self._library_built_paths = new_paths
+        self._library_dirty = False
+        self._library_cols_built = cols
         self._sync_clipboard_visuals()
 
     def show_folder_contents(self, folder: GalleryFolder, search_query: str | None = None, sync_disk: bool = False) -> None:
@@ -2246,6 +2493,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
                 exited_subfolder = prev_rel_clean[len(cur_rel_clean) + 1 :].split("/")[0]
 
         self.current_folder = folder
+        self._current_folder_resolved = folder.path.resolve()
         if search_query is not None:
             self.current_search_query = search_query
 
@@ -2254,6 +2502,12 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self.controls_bar.setVisible(True)
         self._update_controls_bar_density()
         self.btn_paste.setEnabled(self.clipboard.has_items())
+        self._view_stack.setCurrentIndex(1)
+        if not same_context:
+            self._folder_scroll.verticalScrollBar().setValue(0)
+        if self._rubber_band is not None:
+            self._rubber_band.hide()
+        self._rb_origin = None
 
         # Only sync physical disk files when explicitly requested
         if sync_disk:
@@ -2380,13 +2634,6 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self.render_media_items(items, start_slot=slot_idx, cols=cols)
         if not subdirs and not items:
             self._show_empty_state_label(search_query)
-        if same_context and self.selected_archive_keys:
-            max_sel_idx = max(
-                (i for i, it in enumerate(items) if it["archive_key"] in self.selected_archive_keys),
-                default=-1,
-            )
-            while self._rendered_media_count <= max_sel_idx and self._rendered_media_count < len(items):
-                self._render_next_media_batch(cols=cols)
 
         self._rendered_context = (folder.path, self.current_rel_subfolder)
         if not same_context:
@@ -2396,7 +2643,11 @@ class FolderExplorerWidget(QtWidgets.QWidget):
                 self.selection_cleared.emit()
         self._update_delete_button_state()
         if same_context and prev_scroll_val > 0:
-            QtCore.QTimer.singleShot(0, lambda v=prev_scroll_val: self.scroll.verticalScrollBar().setValue(v))
+            def _restore_scroll(v=prev_scroll_val):
+                self._folder_scroll.verticalScrollBar().setValue(v)
+                self._update_virtual_viewport()
+
+            QtCore.QTimer.singleShot(0, _restore_scroll)
         self._sync_clipboard_visuals()
         self.update_breadcrumbs()
 
@@ -2408,187 +2659,247 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         )
         self.media_item_opened.emit(self.displayed_items, idx)
 
+    def _create_media_card(self, item: dict) -> MediaCard:
+        card = MediaCard(item, self.current_folder.path, self._folder_container, card_width=self.card_width)
+        card.clicked.connect(self.on_media_clicked)
+        card.double_clicked.connect(self._open_media_item)
+        card.context_menu_requested.connect(self.on_media_context_menu)
+        card.favorite_toggled.connect(self.on_media_favorite_toggled)
+        return card
+
+    def _get_lru_thumb(self, archive_key: str, tw: int, th: int) -> QtGui.QPixmap | None:
+        folder_root = getattr(self, "_current_folder_resolved", None)
+        if folder_root is None or not archive_key:
+            return None
+        key = (folder_root, archive_key, tw, th)
+        pix = self._thumb_lru.get(key)
+        if pix is not None and not pix.isNull():
+            self._thumb_lru.move_to_end(key)
+            return pix
+        return None
+
+    def _store_lru_thumb(self, archive_key: str, tw: int, th: int, pix: QtGui.QPixmap) -> None:
+        folder_root = getattr(self, "_current_folder_resolved", None)
+        if folder_root is None or not archive_key or pix.isNull():
+            return
+        key = (folder_root, archive_key, tw, th)
+        self._thumb_lru[key] = pix
+        self._thumb_lru.move_to_end(key)
+        while len(self._thumb_lru) > self._thumb_lru_max:
+            self._thumb_lru.popitem(last=False)
+
     def render_media_items(self, items: list[dict], start_slot: int = 0, cols: int | None = None) -> None:
         self.displayed_items = items
-        self._rendered_media_count = 0
         self._media_start_slot = start_slot
         self._update_virtual_grid_height(cols=cols)
-        self._render_next_media_batch(cols=cols)
+        self._update_virtual_viewport(cols=cols, force_thumb_refresh=True)
 
     def _render_next_media_batch(self, cols: int | None = None) -> None:
+        self._update_virtual_viewport(cols=cols)
+
+    def _update_virtual_viewport(self, cols: int | None = None, force_thumb_refresh: bool = False) -> None:
+        """Mounts and recycles ONLY the MediaCards visible around the current scroll position."""
         if not self.current_folder:
             return
         total = len(self.displayed_items)
-        if self._rendered_media_count >= total:
+        if total <= 0:
+            self._unmount_all_media_cards()
             return
 
-        cols = cols or self.get_columns_count()
-        start = self._rendered_media_count
-        end = min(start + MEDIA_BATCH_SIZE, total)
+        cols = max(1, cols or self.get_columns_count())
+        h_sp = self._grid_horizontal_spacing()
+        v_sp = self._grid_vertical_spacing()
+        card_h = int(self.card_width * 1.16)
+        row_h = max(1, card_h + v_sp)
+        media_y_offset = self._compute_media_y_offset(cols)
 
-        self.grid_container.setUpdatesEnabled(False)
+        vbar = self._folder_scroll.verticalScrollBar()
+        scroll_y = vbar.value() if vbar is not None else 0
+        raw_vp_h = self._folder_scroll.viewport().height()
+        viewport_h = raw_vp_h if (self.isVisible() and raw_vp_h >= 100) else max(600, raw_vp_h or 600)
+
+        vis_top = max(0, scroll_y - (row_h * 2))
+        vis_bottom = scroll_y + viewport_h + (row_h * 3)
+
+        first_row = max(0, (vis_top - media_y_offset) // row_h)
+        last_row = max(first_row, (max(0, vis_bottom - media_y_offset)) // row_h)
+        vis_start = max(0, min(total, first_row * cols))
+        vis_end = min(total, (last_row + 1) * cols)
+
+        visible_range = range(vis_start, vis_end)
+        self._visible_thumb_keys = {
+            str(self.displayed_items[i].get("archive_key") or "")
+            for i in visible_range
+        }
+
+        thumb_w = self.card_width - 16
+        thumb_h = int(self.card_width * 0.74)
+
+        self._folder_container.setUpdatesEnabled(False)
         try:
-            for idx in range(start, end):
+            # 1. Recycle cards outside viewport (or pointing to changed item at same index)
+            for m_idx in list(self._mounted_by_index.keys()):
+                if m_idx not in visible_range:
+                    card = self._mounted_by_index.pop(m_idx)
+                    old_key = str(card.item.get("archive_key") or "")
+                    if self.media_cards.get(old_key) is card:
+                        self.media_cards.pop(old_key, None)
+                    card.hide()
+                    if len(self._recycled_media_cards) < 80:
+                        self._recycled_media_cards.append(card)
+                    else:
+                        card.setParent(None)
+                        card.deleteLater()
+                else:
+                    card = self._mounted_by_index[m_idx]
+                    expected_key = str(self.displayed_items[m_idx].get("archive_key") or "")
+                    if str(card.item.get("archive_key") or "") != expected_key:
+                        self._mounted_by_index.pop(m_idx)
+                        old_key = str(card.item.get("archive_key") or "")
+                        if self.media_cards.get(old_key) is card:
+                            self.media_cards.pop(old_key, None)
+                        card.hide()
+                        if len(self._recycled_media_cards) < 80:
+                            self._recycled_media_cards.append(card)
+                        else:
+                            card.setParent(None)
+                            card.deleteLater()
+
+            # 2. Mount/rebind & position cards in visible viewport
+            for idx in visible_range:
                 it = self.displayed_items[idx]
-                card = MediaCard(it, self.current_folder.path, self.grid_container, card_width=self.card_width)
-                archive_key = it["archive_key"]
-                self.media_cards[archive_key] = card
-                if archive_key in self.selected_archive_keys:
-                    card.set_selected(True)
-                clip_mode = self._clipboard_mode_for_key(archive_key)
-                if clip_mode is not None:
-                    card.set_clipboard_state(clip_mode)
+                akey = str(it.get("archive_key") or "")
+                x = (idx % cols) * (self.card_width + h_sp)
+                y = media_y_offset + (idx // cols) * row_h
 
-                card.clicked.connect(self.on_media_clicked)
-                card.double_clicked.connect(self._open_media_item)
-                card.context_menu_requested.connect(self.on_media_context_menu)
-                card.favorite_toggled.connect(self.on_media_favorite_toggled)
+                existing = self._mounted_by_index.get(idx)
+                if existing is not None:
+                    if existing.card_width != self.card_width:
+                        existing.set_card_width(self.card_width)
+                        cached = self._get_lru_thumb(akey, thumb_w, thumb_h)
+                        if cached is not None:
+                            existing.set_pixmap(cached)
+                    if existing.pos().x() != x or existing.pos().y() != y:
+                        existing.move(x, y)
+                    self.media_cards[akey] = existing
+                    continue
 
-                slot_idx = self._media_start_slot + idx
-                row = slot_idx // cols
-                col = slot_idx % cols
-                self.flow_layout.addWidget(card, row, col)
+                is_sel = akey in self.selected_archive_keys
+                clip_mode = self._clipboard_mode_for_key(akey)
+                cached = self._get_lru_thumb(akey, thumb_w, thumb_h)
+
+                if self._recycled_media_cards:
+                    card = self._recycled_media_cards.pop()
+                    card.rebind(
+                        it,
+                        self.current_folder.path,
+                        self.card_width,
+                        is_selected=is_sel,
+                        clipboard_mode=clip_mode,
+                        cached_pixmap=cached,
+                    )
+                else:
+                    card = self._create_media_card(it)
+                    if is_sel:
+                        card.set_selected(True)
+                    if clip_mode is not None:
+                        card.set_clipboard_state(clip_mode)
+                    if cached is not None:
+                        card.set_pixmap(cached)
+
+                card.move(x, y)
+                if not card.isVisible():
+                    card.show()
+                self._mounted_by_index[idx] = card
+                self.media_cards[akey] = card
         finally:
-            self.grid_container.setUpdatesEnabled(True)
+            self._folder_container.setUpdatesEnabled(True)
 
-        self._rendered_media_count = end
-        if start == 0:
+        self._rendered_media_count = len(self._mounted_by_index)
+        if force_thumb_refresh or scroll_y == 0:
             self._request_visible_thumbnails()
         else:
             self._visible_thumb_timer.start()
 
     def remove_media_items_from_grid(self, archive_keys: set[str]) -> int:
-        """Incrementally removes deleted media cards without wiping or rebuilding existing thumbnails."""
+        """Incrementally removes deleted media cards without wiping or rebuilding surviving thumbnails."""
         clean_keys = {k for k in (archive_keys or ()) if k}
-        if not clean_keys:
+        if not clean_keys or not self.displayed_items:
             return 0
 
-        prev_len = len(self.displayed_items)
-        if prev_len == 0:
-            return 0
-
-        new_items: list[dict] = []
-        removed_rendered = 0
-        for idx, it in enumerate(self.displayed_items):
-            akey = str(it.get("archive_key") or "")
-            if akey in clean_keys:
-                if idx < self._rendered_media_count:
-                    removed_rendered += 1
-            else:
-                new_items.append(it)
-
-        removed_count = prev_len - len(new_items)
+        new_items = [
+            it for it in self.displayed_items
+            if str(it.get("archive_key") or "") not in clean_keys
+        ]
+        removed_count = len(self.displayed_items) - len(new_items)
         if removed_count <= 0:
             return 0
 
-        self.displayed_items = new_items
-        self.selected_archive_keys -= clean_keys
-        self.pending_thumbnails -= clean_keys
-        if self.last_clicked_key in clean_keys:
-            self.last_clicked_key = None
-
-        self._rendered_media_count = max(0, min(len(new_items), self._rendered_media_count - removed_rendered))
-        cols = self.get_columns_count()
-
-        self.grid_container.setUpdatesEnabled(False)
+        # Map surviving mounted cards by archive_key BEFORE clearing _mounted_by_index so widgets stay intact
+        surviving_mounted: dict[str, MediaCard] = {}
+        self._folder_container.setUpdatesEnabled(False)
         try:
-            for akey in clean_keys:
-                card = self.media_cards.pop(akey, None)
-                if card is not None:
-                    self.flow_layout.removeWidget(card)
+            for card in list(self._mounted_by_index.values()):
+                akey = str(card.item.get("archive_key") or "")
+                if akey in clean_keys:
+                    self.media_cards.pop(akey, None)
                     card.hide()
-                    card.setParent(None)
-                    card.deleteLater()
+                    if len(self._recycled_media_cards) < 80:
+                        self._recycled_media_cards.append(card)
+                    else:
+                        card.setParent(None)
+                        card.deleteLater()
+                else:
+                    surviving_mounted[akey] = card
+            self._mounted_by_index.clear()
 
-            for idx in range(self._rendered_media_count):
-                akey = self.displayed_items[idx].get("archive_key")
-                card = self.media_cards.get(akey)
-                if card is not None:
-                    slot_idx = self._media_start_slot + idx
-                    self.flow_layout.addWidget(card, slot_idx // cols, slot_idx % cols)
+            self.displayed_items = new_items
+            self.selected_archive_keys -= clean_keys
+            self.pending_thumbnails -= clean_keys
+            if self.last_clicked_key in clean_keys:
+                self.last_clicked_key = None
 
+            # Re-seat surviving mounted cards at their shifted new indices so object identity & pixmaps stay untouched
+            for idx, it in enumerate(self.displayed_items):
+                akey = str(it.get("archive_key") or "")
+                scard = surviving_mounted.pop(akey, None)
+                if scard is not None:
+                    self._mounted_by_index[idx] = scard
+
+            cols = self.get_columns_count()
             self._update_virtual_grid_height(cols=cols)
         finally:
-            self.grid_container.setUpdatesEnabled(True)
+            self._folder_container.setUpdatesEnabled(True)
 
+        self._update_virtual_viewport(cols=cols)
         if not self.displayed_items and not self.subfolder_cards:
             self._show_empty_state_label()
         self._update_delete_button_state()
         if not self.selected_archive_keys and not self.selected_subfolders:
             self.selection_cleared.emit()
-        self._visible_thumb_timer.start()
-        if self._rendered_media_count < len(self.displayed_items):
-            self._scroll_batch_timer.start()
         return removed_count
 
     def _rendered_grid_bottom(self, cols: int) -> int:
-        rendered_slots = self._media_start_slot + self._rendered_media_count
-        sub_slots = len(self.subfolder_cards) + (1 if self.add_subfolder_card else 0)
-        return self._compute_rows_height(
-            rendered_slots,
-            sub_slots,
-            self._rendered_media_count > 0,
-            cols,
-        )
+        return self._compute_total_grid_height(cols=cols)
 
     def _request_visible_thumbnails(self) -> None:
-        if not self.current_folder or not self.displayed_items or self._rendered_media_count <= 0:
+        if not self.current_folder or not self.displayed_items or not self._mounted_by_index:
             return
-        cols = self.get_columns_count()
-        spacing = self._grid_vertical_spacing()
-        row_h = max(1, int(self.card_width * 1.16) + spacing)
-        vbar = self.scroll.verticalScrollBar()
-        scroll_y = vbar.value() if vbar is not None else 0
-        viewport_h = self.scroll.viewport().height() or 600
+        # Prioritize from center/top of currently mounted viewport outward
+        for idx in sorted(self._mounted_by_index.keys()):
+            card = self._mounted_by_index[idx]
+            if card._raw_pixmap is not None and not card._raw_pixmap.isNull():
+                continue
+            if 0 <= idx < len(self.displayed_items):
+                self.request_thumbnail(self.displayed_items[idx])
 
-        vis_top = max(0, scroll_y - row_h)
-        vis_bottom = scroll_y + viewport_h + (row_h * 2)
-
-        sub_only_rows = (self._media_start_slot // cols) if self._media_start_slot > 0 else 0
-        sub_row_h = RealSubfolderCard.height_for_width(self.card_width) + spacing
-        sub_offset = sub_only_rows * sub_row_h
-
-        first_grid_row = max(sub_only_rows, sub_only_rows + ((vis_top - sub_offset) // row_h))
-        last_grid_row = max(first_grid_row, sub_only_rows + ((vis_bottom - sub_offset) // row_h))
-
-        first_idx = max(0, (first_grid_row * cols) - self._media_start_slot)
-        last_idx = min(self._rendered_media_count, max(0, ((last_grid_row + 1) * cols) - self._media_start_slot))
-        for idx in range(first_idx, last_idx):
-            self.request_thumbnail(self.displayed_items[idx])
-
-    def _on_scroll_batch_tick(self) -> None:
-        if not self.current_folder or self._rendered_media_count >= len(self.displayed_items):
-            return
-        vbar = self.scroll.verticalScrollBar()
-        val = vbar.value() if vbar is not None else 0
-        cols = self.get_columns_count()
-        rendered_bottom = self._rendered_grid_bottom(cols)
-        viewport_h = self.scroll.viewport().height() or 600
-        if vbar.maximum() <= 0 or val + viewport_h + 280 >= rendered_bottom or val >= vbar.maximum() - 280:
-            self._render_next_media_batch(cols=cols)
-            if self._rendered_media_count < len(self.displayed_items):
-                next_bottom = self._rendered_grid_bottom(cols)
-                cur_val = self.scroll.verticalScrollBar().value()
-                if cur_val + viewport_h + 280 >= next_bottom or cur_val >= vbar.maximum() - 280:
-                    self._scroll_batch_timer.start()
-
-    def _on_scroll_value_changed(self, value: int) -> None:
+    def _on_scroll_value_changed(self, _value: int) -> None:
         if not self.current_folder:
             return
-        self._visible_thumb_timer.start()
-        if self._rendered_media_count >= len(self.displayed_items):
-            return
-        if self.isVisible():
-            if not self._scroll_batch_timer.isActive():
-                self._scroll_batch_timer.start()
-            return
-        # Hidden/direct unit-test invocation path remains synchronous
-        vbar = self.scroll.verticalScrollBar()
-        cols = self.get_columns_count()
-        rendered_bottom = self._rendered_grid_bottom(cols)
-        viewport_h = self.scroll.viewport().height() or 600
-        if vbar.maximum() <= 0 or value + viewport_h + 280 >= rendered_bottom or value >= vbar.maximum() - 280:
-            self._render_next_media_batch(cols=cols)
+        self._update_virtual_viewport()
+
+    def _on_thumbnail_skipped(self, archive_key: str) -> None:
+        self.pending_thumbnails.discard(archive_key)
 
     def _fetch_subfolder_summaries(self, folder: GalleryFolder, rel_subfolder: str) -> dict[str, dict]:
         summaries: dict[str, dict] = {}
@@ -2710,55 +3021,57 @@ class FolderExplorerWidget(QtWidgets.QWidget):
 
         idx = len(self.displayed_items)
         self.displayed_items.append(item)
-
-        if self._rendered_media_count < idx:
-            self._update_virtual_grid_height()
-            return
-
-        cols = self.get_columns_count()
-        slot_idx = len(self.subfolder_cards) + idx
-
-        card = MediaCard(item, self.current_folder.path, self.grid_container, card_width=self.card_width)
-        card.clicked.connect(self.on_media_clicked)
-        card.double_clicked.connect(self._open_media_item)
-        card.context_menu_requested.connect(self.on_media_context_menu)
-        card.favorite_toggled.connect(self.on_media_favorite_toggled)
-
         self._clear_empty_state_label()
-        self.media_cards[archive_key] = card
-        self._rendered_media_count += 1
-
-        row = slot_idx // cols
-        col = slot_idx % cols
-        self.flow_layout.addWidget(card, row, col)
-        self._update_virtual_grid_height(cols=cols)
-
-        self.request_thumbnail(item)
+        self._update_virtual_grid_height()
+        self._update_virtual_viewport()
 
     def request_thumbnail(self, item: dict) -> None:
         if not self.current_folder:
             return
-        archive_key = item["archive_key"]
+        archive_key = str(item.get("archive_key") or "")
+        if not archive_key:
+            return
+
+        thumb_w = self.card_width - 16
+        thumb_h = int(self.card_width * 0.74)
+        cached = self._get_lru_thumb(archive_key, thumb_w, thumb_h)
+        if cached is not None:
+            card = self.media_cards.get(archive_key)
+            if card is not None and (card._raw_pixmap is None or card._raw_pixmap.isNull()):
+                card.set_pixmap(cached)
+            return
+
         if archive_key in self.pending_thumbnails:
             return
         self.pending_thumbnails.add(archive_key)
 
         rel_path = item.get("relative_path", item.get("filename", ""))
         media_file = self.current_folder.path / rel_path
+        thumb_name = get_thumb_filename(archive_key, media_file.name)
+        thumb_path = self.current_folder.thumbs_dir / thumb_name
+        is_cached_on_disk = thumb_path.exists()
 
         worker = ThumbnailWorker(
             archive_key,
             media_file,
             self.current_folder.thumbs_dir,
             cancel_event=self._thumb_cancel_event,
+            target_size=QtCore.QSize(thumb_w, thumb_h),
+            should_skip=lambda k=archive_key: k not in self._visible_thumb_keys,
         )
         worker.signals.image_ready.connect(self.on_thumbnail_image_ready)
-        self.thread_pool.start(worker)
+        worker.signals.skipped.connect(self._on_thumbnail_skipped)
+        target_pool = self._thumb_cache_pool if is_cached_on_disk else self.thread_pool
+        target_pool.start(worker)
 
     def _enqueue_thumb_paint(self, archive_key: str, payload: QtGui.QImage | str) -> None:
-        if archive_key not in self.media_cards:
+        if archive_key not in self.media_cards or self.current_folder is None:
             return
-        self._thumb_paint_queue.append((archive_key, payload))
+        thumb_w = self.card_width - 16
+        thumb_h = int(self.card_width * 0.74)
+        folder_root = getattr(self, "_current_folder_resolved", None)
+        lru_key = (folder_root, archive_key, thumb_w, thumb_h) if folder_root is not None else None
+        self._thumb_paint_queue.append((archive_key, payload, lru_key))
         if not self._thumb_paint_timer.isActive():
             self._thumb_paint_timer.start()
 
@@ -2768,7 +3081,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         while painted < 8 and self._thumb_paint_queue:
             if painted > 0 and (time.monotonic() - t0) >= 0.007:
                 break
-            archive_key, payload = self._thumb_paint_queue.popleft()
+            archive_key, payload, lru_key = self._thumb_paint_queue.popleft()
             card = self.media_cards.get(archive_key)
             if card is None or (card._raw_pixmap is not None and not card._raw_pixmap.isNull()):
                 continue
@@ -2778,6 +3091,8 @@ class FolderExplorerWidget(QtWidgets.QWidget):
                 else QtGui.QPixmap(payload)
             )
             if not pix.isNull():
+                if lru_key is not None and lru_key[0] == getattr(self, "_current_folder_resolved", None):
+                    self._store_lru_thumb(archive_key, lru_key[2], lru_key[3], pix)
                 card.set_pixmap(pix)
                 painted += 1
         if not self._thumb_paint_queue:
@@ -3119,13 +3434,25 @@ class FolderExplorerWidget(QtWidgets.QWidget):
             self.scroll.ensureWidgetVisible(self.subfolder_cards[sname], 20, 40)
         else:
             m_idx = target - sub_count
-            while self._rendered_media_count <= m_idx and self._rendered_media_count < len(self.displayed_items):
-                self._render_next_media_batch()
+            spacing = self._grid_vertical_spacing()
+            card_h = int(self.card_width * 1.16)
+            row_h = max(1, card_h + spacing)
+            media_y_offset = self._compute_media_y_offset(cols)
+            card_y = media_y_offset + (m_idx // cols) * row_h
+            vbar = self._folder_scroll.verticalScrollBar()
+            if vbar is not None:
+                vp_h = self._folder_scroll.viewport().height() or 600
+                cur_y = vbar.value()
+                if card_y < cur_y:
+                    vbar.setValue(max(0, card_y - 20))
+                elif card_y + card_h > cur_y + vp_h:
+                    vbar.setValue(max(0, card_y + card_h - vp_h + 20))
+            self._update_virtual_viewport(cols=cols)
             item = self.displayed_items[m_idx]
             self.on_media_clicked(item, is_ctrl=False, is_shift=shift_held)
             mcard = self.media_cards.get(item.get("archive_key", ""))
             if mcard is not None:
-                self.scroll.ensureWidgetVisible(mcard, 20, 40)
+                self._folder_scroll.ensureWidgetVisible(mcard, 20, 40)
         return True
 
     def get_selected_items(self) -> list[dict]:
@@ -3637,7 +3964,9 @@ class FolderExplorerWidget(QtWidgets.QWidget):
                         pos = event.position().toPoint()
                         if not self._is_inside_any_card(pos):
                             self._rb_origin = pos
-                            if self._rubber_band is None:
+                            if self._rubber_band is None or self._rubber_band.parentWidget() is not self.grid_container:
+                                if self._rubber_band is not None:
+                                    self._rubber_band.deleteLater()
                                 self._rubber_band = QtWidgets.QRubberBand(
                                     QtWidgets.QRubberBand.Shape.Rectangle,
                                     self.grid_container,
@@ -3678,7 +4007,9 @@ class FolderExplorerWidget(QtWidgets.QWidget):
                     pos = event.position().toPoint()
                     if not self._is_inside_any_card(pos):
                         self._rb_origin = pos
-                        if self._rubber_band is None:
+                        if self._rubber_band is None or self._rubber_band.parentWidget() is not self.grid_container:
+                            if self._rubber_band is not None:
+                                self._rubber_band.deleteLater()
                             self._rubber_band = QtWidgets.QRubberBand(
                                 QtWidgets.QRubberBand.Shape.Rectangle,
                                 self.grid_container,

@@ -266,9 +266,10 @@ def test_explorer_lazy_loading_zoom_slider_and_unseen_filter(qapp, tmp_path):
     explorer = FolderExplorerWidget(pool)
     explorer.show_folder_contents(folder)
 
-    # Verify lazy batching renders MEDIA_BATCH_SIZE initially while keeping full displayed_items
+    # Verify viewport virtualization mounts only visible cards + buffer while keeping full displayed_items
     assert len(explorer.displayed_items) == 130
-    assert len(explorer.media_cards) == MEDIA_BATCH_SIZE == 60
+    assert 0 < len(explorer.media_cards) < 130
+    initial_mounted_count = len(explorer.media_cards)
 
     # Virtual height must cover all 130 items up front so the scrollbar thumb never shrinks on scroll
     cols = explorer.get_columns_count()
@@ -276,20 +277,19 @@ def test_explorer_lazy_loading_zoom_slider_and_unseen_filter(qapp, tmp_path):
     initial_min_h = explorer.grid_container.minimumHeight()
     assert initial_min_h > rendered_60_h
 
-    # Verify select_all spans full displayed_items and syncs to newly loaded batches
+    # Verify select_all spans full displayed_items and syncs to newly scrolled/rebound viewport cards
     explorer.select_all()
     assert len(explorer.selected_keys) == 130
     assert all(card.is_selected for card in explorer.media_cards.values())
 
-    explorer._on_scroll_value_changed(999999)
-    assert len(explorer.media_cards) == 120
+    explorer.scroll.verticalScrollBar().setRange(0, max(1, initial_min_h - 600))
+    explorer.scroll.verticalScrollBar().setValue(max(0, initial_min_h - 600))
+    explorer._on_scroll_value_changed(explorer.scroll.verticalScrollBar().value())
+    assert len(explorer.media_cards) < 130
+    assert explorer.displayed_items[-1]["archive_key"] in explorer.media_cards
     assert explorer.grid_container.minimumHeight() == initial_min_h
     assert all(card.is_selected for card in explorer.media_cards.values())
-
-    explorer._on_scroll_value_changed(999999)
-    assert len(explorer.media_cards) == 130
-    assert explorer.grid_container.minimumHeight() == initial_min_h
-    assert all(card.is_selected for card in explorer.media_cards.values())
+    assert len(explorer._recycled_media_cards) >= 0 and len(explorer.media_cards) <= initial_mounted_count + cols * 2
 
     # Verify zoom slider resizes cards dynamically and updates virtual scroll height
     explorer.slider_card_size.setValue(210)
@@ -457,11 +457,40 @@ def test_incremental_delete_container_swap_and_idle_opacity_effect(qapp, tmp_pat
     surviving_card.double_clicked.emit(surviving_card.item)
     assert len(opened) == 1 and opened[0][1] == 0
 
-    # 3. clear_grid() swaps grid_container in O(1)
-    old_container = explorer.grid_container
+    # 3. clear_grid() recycles mounted MediaCards into pool instead of destroying them
     explorer.clear_grid()
-    assert explorer.grid_container is not old_container
-    assert explorer.flow_layout.count() == 0
+    assert len(explorer.media_cards) == 0
+    assert len(explorer._recycled_media_cards) >= 3
+
+    # 4. Persistent Library Home reuses FolderCard instances when returning from a folder
+    second_folder = create_gallery_folder(root, "SecondGallery")
+    explorer.show_folders([folder, second_folder])
+    initial_fcards = list(explorer.folder_cards)
+    assert len(initial_fcards) == 2
+
+    explorer.show_folder_contents(folder, sync_disk=False)
+    assert explorer._view_stack.currentIndex() == 1
+    explorer.show_folders([folder, second_folder])
+    assert explorer._view_stack.currentIndex() == 0
+    assert explorer.folder_cards == initial_fcards
+
+    # 5. ThumbnailWorker skips off-screen items immediately when should_skip returns True
+    from gallery_grabber.core.thumbnails import ThumbnailWorker
+
+    skipped_keys: list[str] = []
+    ready_keys: list[str] = []
+    worker = ThumbnailWorker(
+        "offscreen_key",
+        folder.path / "media_1.png",
+        folder.thumbs_dir,
+        target_size=QtCore.QSize(160, 120),
+        should_skip=lambda: True,
+    )
+    worker.signals.skipped.connect(skipped_keys.append)
+    worker.signals.image_ready.connect(lambda k, _img: ready_keys.append(k))
+    worker.run()
+    assert skipped_keys == ["offscreen_key"]
+    assert ready_keys == []
 
     pool.waitForDone(2000)
     explorer.close()

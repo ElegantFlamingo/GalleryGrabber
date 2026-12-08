@@ -1467,6 +1467,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def load_galleries(self, rediscover: bool = True) -> None:
         if self.config.default_folder or self.config.linked_folders:
             if rediscover or not self.folders:
+                self.explorer.invalidate_library_cache()
                 self.folders = discover_folders(
                     self.config.default_folder,
                     linked_folders=self.config.linked_folders,
@@ -1586,6 +1587,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.current_folder is None:
             self.load_galleries()
         else:
+            self.explorer.invalidate_library_cache(folder)
             self.update_library_counts_and_footer()
 
     def on_navigation_changed(self, crumbs: list[str]) -> None:
@@ -2352,6 +2354,9 @@ class MainWindow(QtWidgets.QMainWindow):
                     or cur_prev.get("archive_key") != selected[0].get("archive_key")
                 ):
                     self.inspector.preview_media(selected[0])
+        dl_folder = getattr(self.downloader, "current_folder", None)
+        if dl_folder is not None:
+            self.explorer.invalidate_library_cache(dl_folder)
         self.update_library_counts_and_footer()
         if hasattr(self, "feed_view") and self.workspace_stack.currentWidget() is self.feed_view:
             self.feed_view.refresh(self.folders)
