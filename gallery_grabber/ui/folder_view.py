@@ -3948,12 +3948,11 @@ class FolderExplorerWidget(QtWidgets.QWidget):
                 return
             super().keyPressEvent(event)
         elif key == QtCore.Qt.Key.Key_Escape:
-            if self.current_folder is not None:
-                self.navigate_up_requested.emit()
-                event.accept()
-                return
             if self._has_active_selection():
                 self.clear_selection()
+                event.accept()
+                return
+            if self.current_folder is not None:
                 event.accept()
                 return
             super().keyPressEvent(event)

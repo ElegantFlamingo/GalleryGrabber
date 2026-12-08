@@ -1021,12 +1021,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.go_home()
                 event.accept()
                 return
-            if self.current_folder is not None:
-                self.navigate_up()
-                event.accept()
-                return
             if self.explorer._has_active_selection():
                 self.explorer.clear_selection()
+                event.accept()
+                return
+            if self.current_folder is not None:
                 event.accept()
                 return
         elif key == QtCore.Qt.Key.Key_Backspace and not self._is_text_input_focused():

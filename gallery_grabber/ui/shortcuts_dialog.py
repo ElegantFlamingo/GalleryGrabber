@@ -14,7 +14,7 @@ SHORTCUT_SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("Setas / Home / End", "Navegar entre pastas, subpastas e mídias"),
             ("Enter / Espaço", "Abrir pasta, entrar na subpasta ou abrir mídia"),
-            ("Esc / Backspace / Alt+↑", "Voltar um nível (subpasta → galeria → Biblioteca)"),
+            ("Backspace / Alt+↑", "Voltar um nível (subpasta → galeria → Biblioteca)"),
             ("Alt+← / Alt+→", "Voltar / Avançar no histórico de navegação"),
             ("Alt+Home", "Ir diretamente para a Biblioteca"),
             ("F5", "Atualizar pasta atual ou recarregar Biblioteca"),

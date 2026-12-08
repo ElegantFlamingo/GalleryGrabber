@@ -676,6 +676,7 @@ PT_TO_EN: dict[str, str] = {
     "Enter / Espaço": "Enter / Space",
     "Abrir pasta, entrar na subpasta ou abrir mídia": "Open folder, enter subfolder, or open media",
     "Esc / Backspace / Alt+↑": "Esc / Backspace / Alt+↑",
+    "Backspace / Alt+↑": "Backspace / Alt+↑",
     "Voltar um nível (subpasta → galeria → Biblioteca)": "Go up one level (subfolder → gallery → Library)",
     "Voltar / Avançar no histórico de navegação": "Back / Forward in navigation history",
     "Ir diretamente para a Biblioteca": "Go straight to Library",

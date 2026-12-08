@@ -107,14 +107,31 @@ def test_explorer_arrow_enter_and_escape_navigation(qapp, tmp_path):
         qapp.processEvents()
         assert win.explorer.current_rel_subfolder == "SubA"
 
-        # 3. Escape from SubA goes back to Alpha root, second Escape returns to Biblioteca
+        # 3. Escape inside SubA only clears selection and stays inside SubA; Backspace navigates up
+        QtTest.QTest.keyClick(win.explorer, QtCore.Qt.Key.Key_Home)
+        qapp.processEvents()
+        assert win.explorer._has_active_selection()
         QtTest.QTest.keyClick(win.explorer, QtCore.Qt.Key.Key_Escape)
+        qapp.processEvents()
+        assert not win.explorer._has_active_selection()
+        assert win.current_folder is not None
+        assert win.current_folder.path.resolve() == f1.path.resolve()
+        assert win.explorer.current_rel_subfolder == "SubA"
+
+        # Second Escape with no selection still stays inside SubA
+        QtTest.QTest.keyClick(win.explorer, QtCore.Qt.Key.Key_Escape)
+        qapp.processEvents()
+        assert win.current_folder is not None
+        assert win.explorer.current_rel_subfolder == "SubA"
+
+        # Backspace goes SubA -> Alpha root -> Biblioteca
+        QtTest.QTest.keyClick(win.explorer, QtCore.Qt.Key.Key_Backspace)
         qapp.processEvents()
         assert win.current_folder is not None
         assert win.current_folder.path.resolve() == f1.path.resolve()
         assert win.explorer.current_rel_subfolder == ""
 
-        QtTest.QTest.keyClick(win.explorer, QtCore.Qt.Key.Key_Escape)
+        QtTest.QTest.keyClick(win.explorer, QtCore.Qt.Key.Key_Backspace)
         qapp.processEvents()
         assert win.current_folder is None
 
