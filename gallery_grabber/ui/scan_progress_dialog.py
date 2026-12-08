@@ -5,7 +5,7 @@ Allows user to view live item counts and click 'Parar e Ver Resultados' at any m
 
 from PySide6 import QtCore, QtWidgets
 from gallery_grabber.ui.icons import get_icon
-from gallery_grabber.ui.dialog_chrome import setup_frameless_dialog_surface
+from gallery_grabber.ui.dialog_chrome import run_non_modal_dialog, setup_frameless_dialog_surface
 
 
 class ScanProgressDialog(QtWidgets.QDialog):
@@ -59,6 +59,9 @@ class ScanProgressDialog(QtWidgets.QDialog):
 
     def set_status(self, count: int, message: str) -> None:
         self.lbl_status.setText(f"{message}\nItens encontrados até agora: {count}")
+
+    def exec(self) -> int:
+        return run_non_modal_dialog(self, dismiss_outside=False)
 
     def _on_stop_clicked(self) -> None:
         self.btn_stop.setEnabled(False)

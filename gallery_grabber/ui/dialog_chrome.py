@@ -5,7 +5,19 @@ Shared frameless titlebar chrome and outside-click dismissal for modal dialogs.
 from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
+try:
+    import shiboken6
+except ImportError:  # pragma: no cover
+    shiboken6 = None  # type: ignore[assignment]
 from gallery_grabber.ui.icons import get_icon
+
+
+def _is_valid_qobject(obj: QtCore.QObject | None) -> bool:
+    if obj is None:
+        return False
+    if shiboken6 is not None:
+        return bool(shiboken6.isValid(obj))
+    return True
 
 
 def _is_owned_by_dialog(dialog: QtWidgets.QDialog, obj: QtCore.QObject | None) -> bool:
@@ -58,6 +70,8 @@ class _DialogOutsideClickFilter(QtCore.QObject):
         return False
 
     def eventFilter(self, watched, event) -> bool:
+        if not self.dialog.isWindow():
+            return super().eventFilter(watched, event)
         etype = event.type()
         if etype == QtCore.QEvent.Type.Show and watched is self.dialog:
             self._dismissed = False
@@ -120,11 +134,190 @@ class _DialogOutsideClickFilter(QtCore.QObject):
         return super().eventFilter(watched, event)
 
 
-def run_non_modal_dialog(dialog: QtWidgets.QDialog) -> int:
-    """Runs a dialog synchronously without blocking MainWindow mouse/close events."""
+class _DialogOverlayBackdrop(QtWidgets.QWidget):
+    """In-window translucent backdrop hosting a dialog as a child widget instead of a 2nd OS window."""
+
+    def __init__(self, host: QtWidgets.QWidget, dialog: QtWidgets.QDialog, dismiss_outside: bool = True):
+        super().__init__(host)
+        self._host = host
+        self._dialog = dialog
+        self._dismiss_outside = bool(dismiss_outside)
+        self._is_maximized = False
+        self._fullscreen_fill = False
+        self._user_dragged = False
+        sz = dialog.size()
+        if not sz.isValid() or sz.width() <= 0 or sz.height() <= 0:
+            sz = dialog.sizeHint()
+        self._normal_size = QtCore.QSize(max(240, sz.width()), max(180, sz.height()))
+        self.setObjectName("dialogOverlayBackdrop")
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+        self.setGeometry(host.rect())
+        host.installEventFilter(self)
+
+    def paintEvent(self, event: QtGui.QPaintEvent) -> None:
+        painter = QtGui.QPainter(self)
+        if not self._fullscreen_fill:
+            painter.fillRect(self.rect(), QtGui.QColor(0, 0, 0, 115))
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self._host and event.type() == QtCore.QEvent.Type.Resize:
+            self.setGeometry(self._host.rect())
+            self.reposition_dialog()
+        return super().eventFilter(watched, event)
+
+    def reposition_dialog(self) -> None:
+        if not _is_valid_qobject(self._dialog):
+            return
+        host_w = max(1, self.width())
+        host_h = max(1, self.height())
+        if self._fullscreen_fill:
+            self._dialog.setMinimumSize(0, 0)
+            self._dialog.setGeometry(self.rect())
+            return
+        if self._is_maximized:
+            margin_x = 12 if host_w > 48 else 0
+            margin_y = 12 if host_h > 48 else 0
+            target_rect = self.rect().adjusted(margin_x, margin_y, -margin_x, -margin_y)
+            self._dialog.setMinimumSize(
+                min(self._dialog.minimumWidth(), target_rect.width()),
+                min(self._dialog.minimumHeight(), target_rect.height()),
+            )
+            self._dialog.setGeometry(target_rect)
+            return
+
+        max_w = max(200, host_w - 32)
+        max_h = max(160, host_h - 32)
+        if self._dialog.minimumWidth() > max_w or self._dialog.minimumHeight() > max_h:
+            self._dialog.setMinimumSize(
+                min(self._dialog.minimumWidth(), max_w),
+                min(self._dialog.minimumHeight(), max_h),
+            )
+        target_w = min(max_w, max(self._dialog.minimumWidth(), self._normal_size.width()))
+        target_h = min(max_h, max(self._dialog.minimumHeight(), self._normal_size.height()))
+
+        if self._user_dragged:
+            x = max(0, min(host_w - target_w, self._dialog.x()))
+            y = max(0, min(host_h - target_h, self._dialog.y()))
+        else:
+            x = max(0, (host_w - target_w) // 2)
+            y = max(0, (host_h - target_h) // 2)
+        self._dialog.setGeometry(x, y, target_w, target_h)
+
+    def toggle_maximize(self) -> bool:
+        self._is_maximized = not self._is_maximized
+        self._user_dragged = False
+        self.reposition_dialog()
+        return self._is_maximized
+
+    def set_fullscreen_fill(self, enabled: bool) -> None:
+        self._fullscreen_fill = bool(enabled)
+        self.reposition_dialog()
+        self.update()
+
+    def move_dialog_to(self, pos: QtCore.QPoint) -> None:
+        if not _is_valid_qobject(self._dialog) or self._is_maximized or self._fullscreen_fill:
+            return
+        self._user_dragged = True
+        max_x = max(0, self.width() - self._dialog.width())
+        max_y = max(0, self.height() - self._dialog.height())
+        clamped = QtCore.QPoint(
+            max(0, min(max_x, pos.x())),
+            max(0, min(max_y, pos.y())),
+        )
+        self._dialog.move(clamped)
+
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
+        event.accept()
+        if (
+            self._dismiss_outside
+            and _is_valid_qobject(self._dialog)
+            and not self._dialog.geometry().contains(event.position().toPoint())
+        ):
+            self._dialog.reject()
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        if (
+            self._dismiss_outside
+            and event.key() == QtCore.Qt.Key.Key_Escape
+            and _is_valid_qobject(self._dialog)
+        ):
+            self._dialog.reject()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+def run_non_modal_dialog(dialog: QtWidgets.QDialog, dismiss_outside: bool | None = None) -> int:
+    """
+    Runs a dialog synchronously.
+    When `dialog` belongs to a visible top-level host window, embeds it inside an in-window
+    modal overlay so desktop switchers (Alt+Tab) only see the single application window.
+    """
+    prop_dismiss = dialog.property("_dismiss_outside")
+    eff_dismiss = (
+        (True if prop_dismiss is None else bool(prop_dismiss))
+        if dismiss_outside is None
+        else bool(dismiss_outside)
+    )
     dialog.setModal(False)
     dialog.setWindowModality(QtCore.Qt.WindowModality.NonModal)
     dialog.setResult(int(QtWidgets.QDialog.DialogCode.Rejected))
+
+    parent_w = dialog.parentWidget()
+    host = parent_w.window() if parent_w is not None else None
+    if host is not None and host is not dialog and host.isVisible():
+        prev_flags = dialog.windowFlags()
+        prev_min_size = dialog.minimumSize()
+        prev_max_size = dialog.maximumSize()
+        prev_focus = QtWidgets.QApplication.focusWidget()
+        backdrop = _DialogOverlayBackdrop(host, dialog, dismiss_outside=eff_dismiss)
+
+        hidden_grips: list[QtWidgets.QSizeGrip] = []
+        for grip in dialog.findChildren(QtWidgets.QSizeGrip):
+            if not grip.isHidden():
+                grip.hide()
+                hidden_grips.append(grip)
+
+        dialog.setParent(backdrop, QtCore.Qt.WindowType.Widget)
+        backdrop.show()
+        backdrop.raise_()
+        backdrop.reposition_dialog()
+        dialog.show()
+        dialog.raise_()
+        dialog.setFocus(QtCore.Qt.FocusReason.ActiveWindowFocusReason)
+
+        loop = QtCore.QEventLoop(dialog)
+        dialog.finished.connect(loop.quit)
+        dialog.destroyed.connect(loop.quit)
+        try:
+            loop.exec()
+        finally:
+            try:
+                if _is_valid_qobject(host):
+                    host.removeEventFilter(backdrop)
+            except RuntimeError:
+                pass
+            if _is_valid_qobject(backdrop):
+                backdrop.hide()
+            if _is_valid_qobject(dialog):
+                res = int(dialog.result())
+                for grip in hidden_grips:
+                    if _is_valid_qobject(grip):
+                        grip.show()
+                if _is_valid_qobject(parent_w):
+                    dialog.setParent(parent_w, prev_flags)
+                dialog.setMinimumSize(prev_min_size)
+                dialog.setMaximumSize(prev_max_size)
+            else:
+                res = int(QtWidgets.QDialog.DialogCode.Rejected)
+            if _is_valid_qobject(backdrop):
+                backdrop.deleteLater()
+            if _is_valid_qobject(prev_focus) and prev_focus is not dialog and prev_focus.isVisible():
+                prev_focus.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+            elif _is_valid_qobject(host) and host.isVisible():
+                host.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+        return res
+
     loop = QtCore.QEventLoop(dialog)
     dialog.finished.connect(loop.quit)
     dialog.destroyed.connect(loop.quit)
@@ -201,6 +394,12 @@ class _DraggableDialogHeader(QtWidgets.QFrame):
         layout.addWidget(self.btn_close)
 
     def _toggle_maximize(self) -> None:
+        parent_backdrop = self._dialog.parentWidget()
+        if not self._dialog.isWindow() and isinstance(parent_backdrop, _DialogOverlayBackdrop):
+            is_max = parent_backdrop.toggle_maximize()
+            if hasattr(self, "btn_max"):
+                self.btn_max.setIcon(get_icon("restore" if is_max else "maximize", size=12))
+            return
         if self._dialog.isMaximized():
             self._dialog.showNormal()
         else:
@@ -212,6 +411,11 @@ class _DraggableDialogHeader(QtWidgets.QFrame):
         if event.button() == QtCore.Qt.MouseButton.LeftButton:
             child = self.childAt(event.position().toPoint())
             if not isinstance(child, QtWidgets.QAbstractButton):
+                parent_backdrop = self._dialog.parentWidget()
+                if not self._dialog.isWindow() and isinstance(parent_backdrop, _DialogOverlayBackdrop):
+                    self._drag_pos = event.globalPosition().toPoint() - self._dialog.pos()
+                    event.accept()
+                    return
                 handle = self._dialog.windowHandle()
                 if handle and handle.startSystemMove():
                     event.accept()
@@ -223,6 +427,11 @@ class _DraggableDialogHeader(QtWidgets.QFrame):
 
     def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
         if self._drag_pos is not None and (event.buttons() & QtCore.Qt.MouseButton.LeftButton):
+            parent_backdrop = self._dialog.parentWidget()
+            if not self._dialog.isWindow() and isinstance(parent_backdrop, _DialogOverlayBackdrop):
+                parent_backdrop.move_dialog_to(event.globalPosition().toPoint() - self._drag_pos)
+                event.accept()
+                return
             self._dialog.move(event.globalPosition().toPoint() - self._drag_pos)
             event.accept()
             return
@@ -249,6 +458,7 @@ def apply_frameless_dialog_chrome(
     dismiss_outside: bool = True,
 ) -> _DraggableDialogHeader:
     """Applies FramelessWindowHint, creates integrated titlebar, and optionally enables outside-click dismiss."""
+    dialog.setProperty("_dismiss_outside", bool(dismiss_outside))
     dialog.setWindowFlags(dialog.windowFlags() | QtCore.Qt.WindowType.FramelessWindowHint)
     if dismiss_outside:
         dialog.setModal(False)
@@ -264,6 +474,7 @@ def setup_frameless_dialog_surface(
     dismiss_outside: bool = True,
 ) -> tuple[_DraggableDialogHeader, QtWidgets.QVBoxLayout]:
     """Creates a rounded translucent frameless dialog container with integrated titlebar."""
+    dialog.setProperty("_dismiss_outside", bool(dismiss_outside))
     dialog.setObjectName("framelessDialog")
     dialog.setWindowFlags(dialog.windowFlags() | QtCore.Qt.WindowType.FramelessWindowHint)
     dialog.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, True)

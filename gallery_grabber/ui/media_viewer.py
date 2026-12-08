@@ -353,6 +353,9 @@ class MediaViewerDialog(QtWidgets.QDialog):
         self._ab_end_ms: int | None = None
         self._video_aspect_expand: bool = False
         self._is_fullscreen: bool = False
+        self._host_prev_fullscreen: bool = False
+        self._host_prev_maximized: bool = False
+        self._top_bar_drag_pos: QtCore.QPoint | None = None
         self._app_filter_installed: bool = False
         self._prefetch_cache: OrderedDict[str, QtGui.QImage] = OrderedDict()
         self._prefetch_inflight: set[str] = set()
@@ -1790,11 +1793,29 @@ class MediaViewerDialog(QtWidgets.QDialog):
                 btn.blockSignals(True)
                 btn.setChecked(self._is_fullscreen)
                 btn.blockSignals(False)
-        if self._is_fullscreen:
-            self.showFullScreen()
-            self.show_osd("Tela cheia (F11)")
+        backdrop = self.parentWidget()
+        if not self.isWindow() and backdrop is not None and hasattr(backdrop, "set_fullscreen_fill"):
+            host = self.window()
+            if self._is_fullscreen:
+                self._host_prev_fullscreen = host.isFullScreen()
+                self._host_prev_maximized = host.isMaximized()
+                backdrop.set_fullscreen_fill(True)
+                if not host.isFullScreen():
+                    host.showFullScreen()
+                self.show_osd("Tela cheia (F11)")
+            else:
+                backdrop.set_fullscreen_fill(False)
+                if not self._host_prev_fullscreen:
+                    if self._host_prev_maximized:
+                        host.showMaximized()
+                    else:
+                        host.showNormal()
         else:
-            self.showNormal()
+            if self._is_fullscreen:
+                self.showFullScreen()
+                self.show_osd("Tela cheia (F11)")
+            else:
+                self.showNormal()
         self._position_overlays()
 
     def _build_video_more_menu(self) -> QtWidgets.QMenu:
@@ -2122,6 +2143,12 @@ class MediaViewerDialog(QtWidgets.QDialog):
         self._sync_gif_controls_state(frame_num)
 
     def _toggle_maximize(self) -> None:
+        backdrop = self.parentWidget()
+        if not self.isWindow() and backdrop is not None and hasattr(backdrop, "toggle_maximize"):
+            is_max = backdrop.toggle_maximize()
+            if hasattr(self, "btn_win_max"):
+                self.btn_win_max.setIcon(get_icon("restore" if is_max else "maximize", size=13))
+            return
         if self.isMaximized():
             self.showNormal()
         else:
@@ -2192,9 +2219,21 @@ class MediaViewerDialog(QtWidgets.QDialog):
             if etype == QtCore.QEvent.Type.MouseButtonPress and event.button() == QtCore.Qt.MouseButton.LeftButton:
                 child = self.top_bar.childAt(event.position().toPoint())
                 if not isinstance(child, QtWidgets.QAbstractButton):
+                    backdrop = self.parentWidget()
+                    if not self.isWindow() and backdrop is not None and hasattr(backdrop, "move_dialog_to"):
+                        self._top_bar_drag_pos = event.globalPosition().toPoint() - self.pos()
+                        return True
                     handle = self.windowHandle()
                     if handle and handle.startSystemMove():
                         return True
+            elif etype == QtCore.QEvent.Type.MouseMove and (event.buttons() & QtCore.Qt.MouseButton.LeftButton):
+                if self._top_bar_drag_pos is not None:
+                    backdrop = self.parentWidget()
+                    if not self.isWindow() and backdrop is not None and hasattr(backdrop, "move_dialog_to"):
+                        backdrop.move_dialog_to(event.globalPosition().toPoint() - self._top_bar_drag_pos)
+                        return True
+            elif etype == QtCore.QEvent.Type.MouseButtonRelease:
+                self._top_bar_drag_pos = None
             elif etype == QtCore.QEvent.Type.MouseButtonDblClick and event.button() == QtCore.Qt.MouseButton.LeftButton:
                 child = self.top_bar.childAt(event.position().toPoint())
                 if not isinstance(child, QtWidgets.QAbstractButton):
@@ -2628,6 +2667,17 @@ class MediaViewerDialog(QtWidgets.QDialog):
         return run_non_modal_dialog(self)
 
     def closeEvent(self, event) -> None:
+        if self._is_fullscreen and not self.isWindow():
+            self._is_fullscreen = False
+            backdrop = self.parentWidget()
+            if backdrop is not None and hasattr(backdrop, "set_fullscreen_fill"):
+                backdrop.set_fullscreen_fill(False)
+            host = self.window()
+            if host is not None and not self._host_prev_fullscreen:
+                if self._host_prev_maximized:
+                    host.showMaximized()
+                else:
+                    host.showNormal()
         self._persist_audio_state()
         self._slideshow_timer.stop()
         self._gif_safety_timer.stop()

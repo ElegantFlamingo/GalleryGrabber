@@ -811,3 +811,124 @@ def test_release_notes_extraction_and_fallbacks(qapp, tmp_path, monkeypatch):
     dlg._on_notes_loaded("")
     assert _DEFAULT_FALLBACK_NOTES in dlg.notes_browser.toPlainText()
     dlg.close()
+
+
+def test_dialog_embeds_as_in_window_overlay_without_second_toplevel(qapp, tmp_path):
+    from gallery_grabber.ui.changelog_dialog import ChangelogDialog
+    from gallery_grabber.ui.dialog_chrome import _DialogOverlayBackdrop
+    from gallery_grabber.ui.main_window import MainWindow
+    from gallery_grabber.ui.scan_progress_dialog import ScanProgressDialog
+
+    cfg = AppConfig(tmp_path / "overlay_cfg.json")
+    cfg.default_folder = tmp_path / "OverlayLib"
+    cfg.default_folder.mkdir(parents=True, exist_ok=True)
+    cfg.minimize_to_tray = False
+
+    win = MainWindow(config=cfg)
+    win.setGeometry(0, 0, 1280, 820)
+    win.show()
+    qapp.processEvents()
+
+    def _visible_windows():
+        return [w for w in qapp.topLevelWidgets() if w.isVisible() and w.isWindow()]
+
+    assert _visible_windows() == [win]
+
+    # 1. ChangelogDialog with visible MainWindow embeds inside _DialogOverlayBackdrop (no 2nd OS window)
+    dlg = ChangelogDialog("v0.1.7", notes="- Feature", parent=win)
+    observed = {}
+
+    def _inspect_and_click_backdrop():
+        observed["is_window"] = dlg.isWindow()
+        observed["window"] = dlg.window()
+        observed["top_levels"] = _visible_windows()
+        backdrop = dlg.parentWidget()
+        observed["is_backdrop"] = isinstance(backdrop, _DialogOverlayBackdrop)
+        if backdrop is not None:
+            # Click outside dialog bounds on the dimmed backdrop -> dismisses dlg
+            QtTest.QTest.mouseClick(
+                backdrop,
+                QtCore.Qt.MouseButton.LeftButton,
+                QtCore.Qt.KeyboardModifier.NoModifier,
+                QtCore.QPoint(4, 4),
+            )
+
+    QtCore.QTimer.singleShot(25, _inspect_and_click_backdrop)
+    res = dlg.exec()
+    qapp.processEvents()
+
+    assert res == int(QtWidgets.QDialog.DialogCode.Rejected)
+    assert observed["is_window"] is False
+    assert observed["window"] is win
+    assert observed["is_backdrop"] is True
+    assert observed["top_levels"] == [win]
+
+    # 2. ScanProgressDialog embeds cleanly and ignores outside clicks (dismiss_outside=False)
+    scan_dlg = ScanProgressDialog("Escaneando...", parent=win)
+    scan_obs = {}
+
+    def _test_scan_outside_click():
+        scan_obs["is_window"] = scan_dlg.isWindow()
+        scan_obs["top_levels"] = _visible_windows()
+        backdrop = scan_dlg.parentWidget()
+        if backdrop is not None:
+            QtTest.QTest.mouseClick(
+                backdrop,
+                QtCore.Qt.MouseButton.LeftButton,
+                QtCore.Qt.KeyboardModifier.NoModifier,
+                QtCore.QPoint(4, 4),
+            )
+        qapp.processEvents()
+        scan_obs["still_visible_after_outside_click"] = scan_dlg.isVisible()
+        scan_dlg.accept()
+
+    QtCore.QTimer.singleShot(25, _test_scan_outside_click)
+    scan_res = scan_dlg.exec()
+    qapp.processEvents()
+
+    assert scan_res == int(QtWidgets.QDialog.DialogCode.Accepted)
+    assert scan_obs["is_window"] is False
+    assert scan_obs["top_levels"] == [win]
+    assert scan_obs["still_visible_after_outside_click"] is True
+
+    # 3. Nested overlay: child dialog from an embedded parent dialog stays inside MainWindow
+    parent_dlg = ChangelogDialog("v0.1.7", notes="- Parent", parent=win)
+    nested_obs = {}
+
+    def _open_nested():
+        child_dlg = ChangelogDialog("v0.1.7", notes="- Child", parent=parent_dlg)
+
+        def _close_child():
+            nested_obs["child_is_window"] = child_dlg.isWindow()
+            nested_obs["child_window"] = child_dlg.window()
+            nested_obs["top_levels"] = _visible_windows()
+            child_dlg.accept()
+
+        QtCore.QTimer.singleShot(25, _close_child)
+        child_dlg.exec()
+        qapp.processEvents()
+        nested_obs["parent_visible_after_child"] = parent_dlg.isVisible()
+        parent_dlg.accept()
+
+    QtCore.QTimer.singleShot(25, _open_nested)
+    parent_dlg.exec()
+    qapp.processEvents()
+
+    assert nested_obs["child_is_window"] is False
+    assert nested_obs["child_window"] is win
+    assert nested_obs["top_levels"] == [win]
+    assert nested_obs["parent_visible_after_child"] is True
+
+    # 4. Standalone dialog (parent=None) falls back to top-level window
+    standalone = ChangelogDialog("v0.1.7", notes="- Standalone", parent=None)
+    standalone_obs = {}
+
+    def _close_standalone():
+        standalone_obs["is_window"] = standalone.isWindow()
+        standalone.accept()
+
+    QtCore.QTimer.singleShot(25, _close_standalone)
+    standalone.exec()
+    assert standalone_obs["is_window"] is True
+
+    win.close()
