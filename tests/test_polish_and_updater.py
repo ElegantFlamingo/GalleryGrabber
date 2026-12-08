@@ -668,3 +668,146 @@ def test_windows_update_ps1_script_and_changelog_version_guard(qapp, tmp_path, m
     assert win._show_pending_changelog_if_any() is True
     assert shown_versions == [f"v{__version__}"]
     win.close()
+
+
+def test_release_notes_extraction_and_fallbacks(qapp, tmp_path, monkeypatch):
+    import urllib.error
+    from gallery_grabber.core.updater import (
+        _check_git_upstream_updates,
+        _extract_release_notes_from_html,
+        fetch_release_notes,
+    )
+    from gallery_grabber.ui.changelog_dialog import ChangelogDialog, _DEFAULT_FALLBACK_NOTES
+
+    # 1. HTML -> Markdown extraction ignores chrome/scripts and keeps formatting
+    sample_html = """
+    <html>
+      <head><script>var ignored = "<h3>Not a heading</h3>";</script></head>
+      <body>
+        <nav>Skip header navigation</nav>
+        <div class="Box-body">
+          <div data-pjax="true" class="markdown-body my-3">
+            <h3>Novidades da v0.9.5</h3>
+            <p>Correção no <strong>modal</strong> e em <code>updater.py</code>.</p>
+            <ul>
+              <li>Busca real no GitHub</li>
+              <li>Veja <a href="https://example.com/changelog">detalhes</a></li>
+            </ul>
+          </div>
+        </div>
+        <footer>Footer text</footer>
+      </body>
+    </html>
+    """
+    extracted = _extract_release_notes_from_html(sample_html)
+    assert "### Novidades da v0.9.5" in extracted
+    assert "**modal**" in extracted
+    assert "`updater.py`" in extracted
+    assert "- Busca real no GitHub" in extracted
+    assert "[detalhes](https://example.com/changelog)" in extracted
+    assert "Not a heading" not in extracted
+    assert "Skip header navigation" not in extracted
+    assert "Footer text" not in extracted
+
+    class _FakeWebResp(io.BytesIO):
+        def __init__(self, body: bytes, final_url: str = ""):
+            super().__init__(body)
+            self._final_url = final_url
+
+        def geturl(self):
+            return self._final_url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    # 2. HTTP 403 on REST API falls back to HTML release page notes
+    def _urlopen_403_html(req, timeout=8.0, context=None):
+        if "api.github.com" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 403, "rate limit", {}, None)
+        return _FakeWebResp(
+            sample_html.encode("utf-8"),
+            final_url="https://github.com/example-user/GalleryGrabber/releases/tag/v0.9.5",
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", _urlopen_403_html)
+    fb_html = check_for_updates("example-user/GalleryGrabber", current_version="0.1.3")
+    assert fb_html.latest_version == "v0.9.5"
+    assert "Novidades da v0.9.5" in fb_html.release_notes
+    assert "Busca real no GitHub" in fb_html.release_notes
+
+    # 3. HTTP 403 when HTML lacks markdown-body falls back to releases.atom XML
+    atom_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>tag:github.com,2008:Repository/1/v0.9.6</id>
+        <link rel="alternate" type="text/html" href="https://github.com/example-user/GalleryGrabber/releases/tag/v0.9.6"/>
+        <content type="html">&lt;h3&gt;Release v0.9.6&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Correção via Atom feed&lt;/li&gt;&lt;/ul&gt;</content>
+      </entry>
+    </feed>
+    """.encode("utf-8")
+
+    def _urlopen_403_atom(req, timeout=8.0, context=None):
+        if "api.github.com" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 403, "rate limit", {}, None)
+        if req.full_url.endswith("/releases.atom"):
+            return _FakeWebResp(atom_xml, final_url=req.full_url)
+        return _FakeWebResp(
+            b"<html><body>No body container</body></html>",
+            final_url="https://github.com/example-user/GalleryGrabber/releases/tag/v0.9.6",
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", _urlopen_403_atom)
+    fb_atom = check_for_updates("example-user/GalleryGrabber", current_version="0.1.3")
+    assert fb_atom.latest_version == "v0.9.6"
+    assert "Release v0.9.6" in fb_atom.release_notes
+    assert "Correção via Atom feed" in fb_atom.release_notes
+
+    # 4. fetch_release_notes falls back API 403 -> HTML error -> Atom XML
+    def _urlopen_fetch_chain(req, timeout=8.0, context=None):
+        if "api.github.com" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 403, "rate limit", {}, None)
+        if req.full_url.endswith("/releases.atom"):
+            return _FakeWebResp(atom_xml, final_url=req.full_url)
+        raise urllib.error.URLError("temporary html failure")
+
+    monkeypatch.setattr("urllib.request.urlopen", _urlopen_fetch_chain)
+    fetched = fetch_release_notes("example-user/GalleryGrabber", "v0.9.6")
+    assert "Correção via Atom feed" in fetched
+
+    # 5. Git upstream fallback includes incoming commit subjects
+    fake_git = tmp_path / "git_upstream"
+    (fake_git / ".git").mkdir(parents=True)
+
+    def _fake_git_run(cmd, **_kwargs):
+        if "rev-list" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="2\n", stderr="")
+        if "log" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout="- feat: adiciona cache de capa\n- fix: corrige modal de update\n",
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_git_run)
+    git_info = _check_git_upstream_updates(fake_git, "0.1.3", "example-user/GalleryGrabber")
+    assert git_info is not None
+    assert git_info.available is True
+    assert "corrige modal de update" in git_info.release_notes
+
+    # 6. ChangelogDialog updates browser on _on_notes_loaded and falls back when empty
+    dlg = ChangelogDialog(
+        version="v0.9.6",
+        notes="",
+        release_url="https://github.com/example-user/GalleryGrabber/releases/tag/v0.9.6",
+    )
+    assert dlg._resolve_repo_and_token()[0] == "example-user/GalleryGrabber"
+    dlg._on_notes_loaded("### O que mudou\n- Item novo")
+    assert "Item novo" in dlg.notes_browser.toPlainText()
+    dlg._on_notes_loaded("")
+    assert _DEFAULT_FALLBACK_NOTES in dlg.notes_browser.toPlainText()
+    dlg.close()

@@ -6,6 +6,7 @@ Uses Python stdlib (`urllib.request`, `json`, `subprocess`) + PySide6 QThread.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,9 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 from PySide6 import QtCore
@@ -159,11 +162,25 @@ def _check_git_upstream_updates(app_root: Path, current_version: str, clean_repo
             return None
         ahead = int((cnt.stdout or "0").strip())
         if ahead > 0:
+            release_notes = ""
+            try:
+                log_res = subprocess.run(
+                    ["git", "log", "HEAD..@{u}", "--pretty=format:- %s", "-n", "30"],
+                    cwd=str(app_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    **_no_window_kwargs(),
+                )
+                if log_res.returncode == 0 and (log_res.stdout or "").strip():
+                    release_notes = log_res.stdout.strip()
+            except Exception:
+                pass
             return UpdateInfo(
                 available=True,
                 current_version=current_version,
                 latest_version=f"+{ahead} commit(s)",
-                release_notes="",
+                release_notes=release_notes,
                 release_url=f"https://github.com/{clean_repo}",
                 error="",
             )
@@ -200,6 +217,392 @@ def _build_ssl_context() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
+_MAX_WEB_RELEASE_BYTES = 2_097_152
+_MAX_ATOM_FEED_BYTES = 1_048_576
+_ATOM_NS = "http://www.w3.org/2005/Atom"
+
+
+class _GitHubReleaseHtmlToMarkdown(HTMLParser):
+    """Converts a GitHub release HTML fragment into clean Markdown for QTextBrowser."""
+
+    _SKIP_TAGS = frozenset({"script", "style", "svg", "button"})
+    _HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._parts: list[str] = []
+        self._skip_stack: list[str] = []
+        self._list_stack: list[list[object]] = []
+        self._in_pre = False
+        self._in_blockquote = False
+        self._link_stack: list[tuple[str, int]] = []
+
+    def _emit(self, text: str) -> None:
+        if text:
+            self._parts.append(text)
+
+    def _trailing_newlines(self) -> int:
+        count = 0
+        for chunk in reversed(self._parts):
+            for ch in reversed(chunk):
+                if ch == "\n":
+                    count += 1
+                else:
+                    return count
+        return count
+
+    def _at_line_start(self) -> bool:
+        if not self._parts:
+            return True
+        return self._trailing_newlines() > 0
+
+    def _ensure_newlines(self, needed: int) -> None:
+        if not self._parts:
+            return
+        missing = needed - self._trailing_newlines()
+        if missing > 0:
+            self._parts.append("\n" * missing)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if self._skip_stack:
+            if t in self._SKIP_TAGS:
+                self._skip_stack.append(t)
+            return
+        if t in self._SKIP_TAGS:
+            self._skip_stack.append(t)
+            return
+
+        if t in self._HEADING_LEVELS:
+            self._ensure_newlines(2)
+            self._emit("#" * self._HEADING_LEVELS[t] + " ")
+        elif t == "p":
+            self._ensure_newlines(2)
+        elif t == "br":
+            self._emit("\n")
+        elif t == "hr":
+            self._ensure_newlines(2)
+            self._emit("---\n\n")
+        elif t in ("ul", "ol"):
+            self._ensure_newlines(1 if self._list_stack else 2)
+            self._list_stack.append([t, 0])
+        elif t == "li":
+            self._ensure_newlines(1)
+            indent = "  " * max(0, len(self._list_stack) - 1)
+            if self._list_stack and self._list_stack[-1][0] == "ol":
+                self._list_stack[-1][1] = int(self._list_stack[-1][1]) + 1
+                marker = f"{self._list_stack[-1][1]}."
+            else:
+                marker = "-"
+            self._emit(f"{indent}{marker} ")
+        elif t in ("strong", "b"):
+            self._emit("**")
+        elif t in ("em", "i"):
+            self._emit("*")
+        elif t == "pre":
+            self._ensure_newlines(2)
+            self._in_pre = True
+            self._emit("```\n")
+        elif t == "code":
+            if not self._in_pre:
+                self._emit("`")
+        elif t == "blockquote":
+            self._ensure_newlines(2)
+            self._in_blockquote = True
+            self._emit("> ")
+        elif t == "a":
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            href = attr_map.get("href", "").strip()
+            if href.startswith(("https://", "http://")):
+                self._link_stack.append((href, len(self._parts)))
+            else:
+                self._link_stack.append(("", len(self._parts)))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if self._skip_stack:
+            return
+        if t == "br":
+            self._emit("\n")
+        elif t == "hr":
+            self._ensure_newlines(2)
+            self._emit("---\n\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if self._skip_stack:
+            if t == self._skip_stack[-1]:
+                self._skip_stack.pop()
+            elif t in self._skip_stack:
+                while self._skip_stack:
+                    popped = self._skip_stack.pop()
+                    if popped == t:
+                        break
+            return
+
+        if t in self._HEADING_LEVELS:
+            self._ensure_newlines(2)
+        elif t == "p":
+            self._ensure_newlines(2)
+        elif t in ("ul", "ol"):
+            if self._list_stack:
+                self._list_stack.pop()
+            self._ensure_newlines(1 if self._list_stack else 2)
+        elif t == "li":
+            self._ensure_newlines(1)
+        elif t in ("strong", "b"):
+            self._emit("**")
+        elif t in ("em", "i"):
+            self._emit("*")
+        elif t == "pre":
+            if self._in_pre:
+                self._ensure_newlines(1)
+                self._emit("```")
+                self._in_pre = False
+                self._ensure_newlines(2)
+        elif t == "code":
+            if not self._in_pre:
+                self._emit("`")
+        elif t == "blockquote":
+            self._in_blockquote = False
+            self._ensure_newlines(2)
+        elif t == "a":
+            if self._link_stack:
+                href, start_idx = self._link_stack.pop()
+                if href:
+                    link_text = "".join(self._parts[start_idx:]).strip()
+                    del self._parts[start_idx:]
+                    if link_text and link_text != href:
+                        self._emit(f"[{link_text}]({href})")
+                    else:
+                        self._emit(href)
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_stack or not data:
+            return
+        if self._in_pre:
+            self._emit(data)
+            return
+        collapsed = re.sub(r"[ \t\r\n]+", " ", data)
+        if not collapsed:
+            return
+        if collapsed == " " and (
+            self._at_line_start()
+            or (self._parts and self._parts[-1].endswith((" ", "\n", "**", "*", "`", "> ")))
+        ):
+            return
+        if self._at_line_start() or (self._parts and self._parts[-1].endswith((" ", "> ", "- "))):
+            collapsed = collapsed.lstrip(" ")
+        if not collapsed:
+            return
+        if self._in_blockquote and "\n" in collapsed:
+            collapsed = collapsed.replace("\n", "\n> ")
+        self._emit(collapsed)
+
+    def get_markdown(self) -> str:
+        raw = "".join(self._parts)
+        raw = re.sub(r"[ \t]+\n", "\n", raw)
+        raw = re.sub(r"\n{3,}", "\n\n", raw)
+        return raw.strip()
+
+
+class _MarkdownBodyDivExtractor(HTMLParser):
+    """Extracts the first `<div class="...markdown-body...">` container from GitHub HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._md = _GitHubReleaseHtmlToMarkdown()
+        self._capturing = False
+        self._done = False
+        self._div_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._done:
+            return
+        t = tag.lower()
+        if not self._capturing:
+            if t == "div":
+                for k, v in attrs:
+                    if k.lower() == "class" and v and "markdown-body" in v.split():
+                        self._capturing = True
+                        self._div_depth = 1
+                        return
+            return
+        if t == "div":
+            self._div_depth += 1
+        self._md.handle_starttag(tag, attrs)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._capturing and not self._done:
+            self._md.handle_startendtag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self._capturing or self._done:
+            return
+        t = tag.lower()
+        if t == "div":
+            self._div_depth -= 1
+            if self._div_depth <= 0:
+                self._capturing = False
+                self._done = True
+                return
+        self._md.handle_endtag(tag)
+
+    def handle_data(self, data: str) -> None:
+        if self._capturing and not self._done:
+            self._md.handle_data(data)
+
+    def get_markdown(self) -> str:
+        return self._md.get_markdown()
+
+
+def _html_fragment_to_markdown(html_fragment: str) -> str:
+    """Converts a standalone HTML fragment into clean Markdown."""
+    parser = _GitHubReleaseHtmlToMarkdown()
+    parser.feed(str(html_fragment or ""))
+    parser.close()
+    return parser.get_markdown()
+
+
+def _extract_release_notes_from_html(html_text: str) -> str:
+    """Extracts Markdown release notes from a GitHub release HTML page."""
+    if not html_text:
+        return ""
+    extractor = _MarkdownBodyDivExtractor()
+    extractor.feed(html_text)
+    extractor.close()
+    return extractor.get_markdown()
+
+
+def _atom_entry_matches_tag(entry: ET.Element, clean_tag: str) -> bool:
+    """Checks whether an Atom `<entry>` corresponds to the requested release tag."""
+    if not clean_tag:
+        return True
+    bare = clean_tag.lstrip("vV")
+    candidates = {clean_tag, bare, f"v{bare}"} if bare else {clean_tag}
+    for el in entry.iter():
+        local_name = el.tag.rsplit("}", 1)[-1]
+        if local_name == "id" and el.text:
+            entry_id = el.text.strip().rstrip("/")
+            if any(entry_id.endswith(f"/{cand}") for cand in candidates):
+                return True
+        elif local_name == "link":
+            href = str(el.attrib.get("href") or "").strip().rstrip("/")
+            if any(href.endswith(f"/releases/tag/{cand}") for cand in candidates):
+                return True
+    return False
+
+
+def _fetch_release_notes_from_atom(
+    clean_repo: str,
+    tag: str,
+    current_version: str = __version__,
+    timeout: float = 8.0,
+) -> str:
+    """Fetches release notes from GitHub's rate-limit-free `releases.atom` XML feed."""
+    atom_url = f"https://github.com/{clean_repo}/releases.atom"
+    req = urllib.request.Request(
+        atom_url,
+        headers={"User-Agent": f"GalleryGrabber/{current_version}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
+            xml_bytes = resp.read(_MAX_ATOM_FEED_BYTES)
+        root = ET.fromstring(xml_bytes.decode("utf-8", errors="replace"))
+    except Exception:
+        return ""
+
+    entries = [el for el in root if el.tag.rsplit("}", 1)[-1] == "entry"]
+    if not entries:
+        return ""
+
+    clean_tag = str(tag or "").strip()
+    target_entry: ET.Element | None = None
+    for entry in entries:
+        if _atom_entry_matches_tag(entry, clean_tag):
+            target_entry = entry
+            break
+    if target_entry is None and not clean_tag:
+        target_entry = entries[0]
+    if target_entry is None:
+        return ""
+
+    for child in target_entry:
+        if child.tag.rsplit("}", 1)[-1] == "content" and child.text:
+            return _html_fragment_to_markdown(child.text)
+    return ""
+
+
+def fetch_release_notes(
+    repo: str,
+    tag: str,
+    current_version: str = __version__,
+    timeout: float = 8.0,
+    token: str = "",
+) -> str:
+    """
+    Fetches release notes Markdown for a given GitHub release tag.
+    Tries GitHub REST API first, then falls back to the web release page HTML and `releases.atom`.
+    """
+    try:
+        clean_repo = validate_github_repo(repo)
+    except ValueError:
+        return ""
+
+    clean_tag = str(tag or "").strip()
+    encoded_tag = urllib.parse.quote(clean_tag, safe="")
+
+    # 1. GitHub REST API
+    api_url = (
+        f"https://api.github.com/repos/{clean_repo}/releases/tags/{encoded_tag}"
+        if clean_tag
+        else f"https://api.github.com/repos/{clean_repo}/releases/latest"
+    )
+    api_headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"GalleryGrabber/{current_version}",
+    }
+    clean_token = str(token or "").strip()
+    if clean_token:
+        api_headers["Authorization"] = f"Bearer {clean_token}"
+    try:
+        api_req = urllib.request.Request(api_url, headers=api_headers)
+        with urllib.request.urlopen(api_req, timeout=timeout, context=_build_ssl_context()) as resp:
+            payload = json.loads(resp.read(_MAX_WEB_RELEASE_BYTES).decode("utf-8"))
+        body = str(payload.get("body") or "").strip()
+        if body:
+            return body
+    except Exception:
+        pass
+
+    # 2. GitHub web release HTML
+    web_url = (
+        f"https://github.com/{clean_repo}/releases/tag/{encoded_tag}"
+        if clean_tag
+        else f"https://github.com/{clean_repo}/releases/latest"
+    )
+    try:
+        web_req = urllib.request.Request(
+            web_url,
+            headers={"User-Agent": f"GalleryGrabber/{current_version}"},
+        )
+        with urllib.request.urlopen(web_req, timeout=timeout, context=_build_ssl_context()) as resp:
+            html_bytes = resp.read(_MAX_WEB_RELEASE_BYTES)
+        notes = _extract_release_notes_from_html(html_bytes.decode("utf-8", errors="replace"))
+        if notes:
+            return notes
+    except Exception:
+        pass
+
+    # 3. GitHub Atom feed
+    return _fetch_release_notes_from_atom(
+        clean_repo,
+        clean_tag,
+        current_version=current_version,
+        timeout=timeout,
+    )
+
+
 def _check_web_latest_release_fallback(
     clean_repo: str,
     current_version: str,
@@ -207,7 +610,8 @@ def _check_web_latest_release_fallback(
 ) -> UpdateInfo | None:
     """
     Rate-limit-free fallback that resolves the latest release tag via GitHub's web redirect
-    (`https://github.com/<owner>/<repo>/releases/latest` -> `/releases/tag/<tag>`).
+    (`https://github.com/<owner>/<repo>/releases/latest` -> `/releases/tag/<tag>`)
+    and extracts the release notes from HTML or `releases.atom`.
     """
     web_url = f"https://github.com/{clean_repo}/releases/latest"
     req = urllib.request.Request(
@@ -217,6 +621,7 @@ def _check_web_latest_release_fallback(
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
             final_url = str(resp.geturl() or "").strip()
+            html_bytes = resp.read(_MAX_WEB_RELEASE_BYTES)
     except Exception:
         return None
 
@@ -226,6 +631,15 @@ def _check_web_latest_release_fallback(
     latest_tag = final_url.split(marker, 1)[1].split("?", 1)[0].split("#", 1)[0].strip("/")
     if not latest_tag:
         return None
+
+    release_notes = _extract_release_notes_from_html(html_bytes.decode("utf-8", errors="replace"))
+    if not release_notes:
+        release_notes = _fetch_release_notes_from_atom(
+            clean_repo,
+            latest_tag,
+            current_version=current_version,
+            timeout=timeout,
+        )
 
     available = parse_semver(latest_tag) > parse_semver(current_version)
     asset_name = (
@@ -237,7 +651,7 @@ def _check_web_latest_release_fallback(
         available=available,
         current_version=current_version,
         latest_version=latest_tag,
-        release_notes="",
+        release_notes=release_notes,
         release_url=f"https://github.com/{clean_repo}/releases/tag/{latest_tag}",
         error="",
         asset_url=f"https://github.com/{clean_repo}/releases/download/{latest_tag}/{asset_name}",
@@ -417,6 +831,35 @@ class UpdateApplyWorker(QtCore.QThread):
     def run(self) -> None:
         ok, msg = apply_git_update(self._app_root)
         self.completed.emit(ok, msg)
+
+
+class ReleaseNotesWorker(QtCore.QThread):
+    """Fetches release notes Markdown for a version tag off the UI thread."""
+
+    completed = QtCore.Signal(str)
+
+    def __init__(
+        self,
+        repo: str,
+        tag: str,
+        current_version: str = __version__,
+        token: str = "",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._repo = repo
+        self._tag = tag
+        self._current_version = current_version
+        self._token = token
+
+    def run(self) -> None:
+        notes = fetch_release_notes(
+            self._repo,
+            self._tag,
+            current_version=self._current_version,
+            token=self._token,
+        )
+        self.completed.emit(notes)
 
 
 def download_release_asset(
