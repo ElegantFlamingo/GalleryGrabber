@@ -92,9 +92,33 @@ def get_gallery_dl_version() -> str:
         return f"Indisponível ({e})"
 
 
+def _sanitize_qprocess_ld_library_path(q_env: QtCore.QProcessEnvironment) -> None:
+    """Removes bundled PySide6/shiboken6 directories from LD_LIBRARY_PATH so ffmpeg links against system libs."""
+    ld_path = q_env.value("LD_LIBRARY_PATH", "")
+    if not ld_path:
+        return
+    cleaned = [
+        p for p in ld_path.split(os.pathsep)
+        if p and "PySide6" not in p and "shiboken6" not in p
+    ]
+    if cleaned:
+        q_env.insert("LD_LIBRARY_PATH", os.pathsep.join(cleaned))
+    else:
+        q_env.remove("LD_LIBRARY_PATH")
+
+
+def _resolve_ffmpeg_binary() -> str | None:
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        bundled = exe_dir / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+        if bundled.is_file():
+            return str(bundled)
+    return shutil.which("ffmpeg")
+
+
 def build_pixiv_ugoira_args() -> list[str]:
     """Enables Pixiv Ugoira extraction and lossless-color MP4 conversion when ffmpeg is available."""
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = _resolve_ffmpeg_binary()
     if not ffmpeg_bin:
         return []
     postprocessors = [
@@ -249,8 +273,9 @@ class GalleryDLDownloader(QtCore.QObject):
         self.process = QtCore.QProcess(self)
         self.process.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.SeparateChannels)
 
-        # Inherit current python environment
+        # Inherit current python environment (scrubbing PySide6/shiboken6 from LD_LIBRARY_PATH for ffmpeg)
         q_env = QtCore.QProcessEnvironment.systemEnvironment()
+        _sanitize_qprocess_ld_library_path(q_env)
         excluded = getattr(self.current_folder, "excluded_tags", None) or []
         if excluded:
             q_env.insert("GG_EXCLUDED_TAGS", json.dumps(excluded, ensure_ascii=False))

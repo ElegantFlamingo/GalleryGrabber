@@ -1014,7 +1014,12 @@ def test_frozen_ca_env_overwrites_stale_mount_and_clean_restart_env(tmp_path, mo
 
 def test_pixiv_ugoira_mp4_postprocessor_and_zip_rename_guard(qapp, tmp_path, monkeypatch):
     import shutil
-    from gallery_grabber.core.downloader import GalleryDLDownloader, build_pixiv_ugoira_args
+    import sys
+    from gallery_grabber.core.downloader import (
+        GalleryDLDownloader,
+        _sanitize_qprocess_ld_library_path,
+        build_pixiv_ugoira_args,
+    )
 
     monkeypatch.setattr(shutil, "which", lambda _bin: "/usr/bin/ffmpeg")
     args = build_pixiv_ugoira_args()
@@ -1032,6 +1037,34 @@ def test_pixiv_ugoira_mp4_postprocessor_and_zip_rename_guard(qapp, tmp_path, mon
             "keep-files": False,
         }
     ]
+
+    # When frozen, prefer bundled static ffmpeg alongside executable
+    frozen_dir = tmp_path / "frozen_app"
+    frozen_dir.mkdir()
+    frozen_exe = frozen_dir / "GalleryGrabber"
+    frozen_exe.write_text("", encoding="utf-8")
+    bundled_ffmpeg = frozen_dir / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+    bundled_ffmpeg.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(frozen_exe))
+    frozen_args = build_pixiv_ugoira_args()
+    frozen_pp = json.loads(frozen_args[3].split("=", 1)[1])
+    assert frozen_pp[0]["ffmpeg-location"] == str(bundled_ffmpeg)
+    monkeypatch.undo()
+
+    # LD_LIBRARY_PATH sanitization removes PySide6/shiboken6 while keeping other libs
+    q_env = QtCore.QProcessEnvironment()
+    q_env.insert(
+        "LD_LIBRARY_PATH",
+        os.pathsep.join(["/opt/venv/PySide6/Qt/lib", "/usr/local/lib", "/opt/venv/shiboken6"]),
+    )
+    _sanitize_qprocess_ld_library_path(q_env)
+    assert q_env.value("LD_LIBRARY_PATH", "") == "/usr/local/lib"
+
+    q_env_only_qt = QtCore.QProcessEnvironment()
+    q_env_only_qt.insert("LD_LIBRARY_PATH", "/opt/venv/PySide6/Qt/lib")
+    _sanitize_qprocess_ld_library_path(q_env_only_qt)
+    assert q_env_only_qt.contains("LD_LIBRARY_PATH") is False
 
     monkeypatch.setattr(shutil, "which", lambda _bin: None)
     assert build_pixiv_ugoira_args() == []
