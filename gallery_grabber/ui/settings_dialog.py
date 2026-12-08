@@ -141,6 +141,8 @@ def _set_status_label(label: QtWidgets.QLabel, object_name: str, text: str) -> N
 class SiteAuthRowWidget(QtWidgets.QFrame):
     """Row card displaying a gallery site's Favicon, name, cookie summary, status badge, and Test button."""
 
+    layout_height_changed = QtCore.Signal()
+
     BADGE_OBJECT_NAMES = {
         "VALID": "badgeValid",
         "EXPIRED": "badgeExpired",
@@ -175,27 +177,40 @@ class SiteAuthRowWidget(QtWidgets.QFrame):
         self.lbl_title = QtWidgets.QLabel(title_text, self)
         self.lbl_title.setObjectName("cardTitle")
         self.lbl_title.setWordWrap(True)
+        self.lbl_title.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding,
+            QtWidgets.QSizePolicy.Policy.Preferred,
+        )
         info_col.addWidget(self.lbl_title)
 
-        details_parts = [f"{site_info['cookie_count']} cookie(s)"]
+        details_parts = [tr(f"{site_info['cookie_count']} cookie(s)")]
         auth_names = site_info.get("auth_cookie_names") or []
         if auth_names:
-            details_parts.append(f"Sessão: {', '.join(auth_names)}")
+            details_parts.append(tr(f"Sessão: {', '.join(auth_names)}"))
         exp = site_info.get("earliest_expiry", 0)
         if exp and exp > 0:
             try:
                 dt_str = datetime.fromtimestamp(exp).strftime("%d/%m/%Y")
-                details_parts.append(f"Validade: {dt_str}")
+                details_parts.append(tr(f"Validade: {dt_str}"))
             except Exception:
                 pass
 
         self.lbl_details = QtWidgets.QLabel(" • ".join(details_parts), self)
         self.lbl_details.setObjectName("subMutedLabel")
         self.lbl_details.setWordWrap(True)
+        self.lbl_details.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding,
+            QtWidgets.QSizePolicy.Policy.Preferred,
+        )
         info_col.addWidget(self.lbl_details)
 
         self.lbl_test_feedback = QtWidgets.QLabel("", self)
         self.lbl_test_feedback.setObjectName("subMutedLabel")
+        self.lbl_test_feedback.setWordWrap(True)
+        self.lbl_test_feedback.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding,
+            QtWidgets.QSizePolicy.Policy.Preferred,
+        )
         self.lbl_test_feedback.setVisible(False)
         info_col.addWidget(self.lbl_test_feedback)
 
@@ -210,16 +225,63 @@ class SiteAuthRowWidget(QtWidgets.QFrame):
             .replace("🟡", "")
             .strip()
         )
-        self.lbl_status = QtWidgets.QLabel(status_text, self)
+        self.lbl_status = QtWidgets.QLabel(tr(status_text), self)
         self.lbl_status.setObjectName(self.BADGE_OBJECT_NAMES.get(status, "badgeNoLogin"))
+        self.lbl_status.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Fixed,
+            QtWidgets.QSizePolicy.Policy.Fixed,
+        )
         layout.addWidget(self.lbl_status)
 
         # Test Connection Button
-        self.btn_test = QtWidgets.QPushButton("Testar Sessão", self)
+        self.btn_test = QtWidgets.QPushButton(tr("Testar Sessão"), self)
+        self.btn_test.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Fixed,
+            QtWidgets.QSizePolicy.Policy.Fixed,
+        )
         self.btn_test.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_test.setStyleSheet("padding: 5px 10px; font-size: 11px;")
         self.btn_test.clicked.connect(self.run_connection_test)
         layout.addWidget(self.btn_test)
+
+    def preferred_height_for_width(self, width: int) -> int:
+        w = max(220, int(width))
+        lay = self.layout()
+        lay_h = 0
+        if lay is not None:
+            lay.activate()
+            if lay.hasHeightForWidth():
+                lay_h = lay.totalHeightForWidth(w)
+        if lay_h <= 0:
+            lay_h = self.sizeHint().height()
+
+        margins = lay.contentsMargins() if lay is not None else QtCore.QMargins(10, 8, 10, 8)
+        spacing = lay.spacing() if lay is not None else 12
+        status_w = max(self.lbl_status.width(), self.lbl_status.sizeHint().width())
+        btn_w = max(self.btn_test.width(), self.btn_test.sizeHint().width())
+        fixed_w = margins.left() + margins.right() + 32 + status_w + btn_w + (spacing * 3)
+        info_w = max(120, w - fixed_w)
+
+        title_h = self.lbl_title.heightForWidth(info_w)
+        if title_h <= 0:
+            title_h = self.lbl_title.sizeHint().height()
+        details_h = self.lbl_details.heightForWidth(info_w)
+        if details_h <= 0:
+            details_h = self.lbl_details.sizeHint().height()
+        fb_h = 0
+        if not self.lbl_test_feedback.isHidden():
+            fb_h = self.lbl_test_feedback.heightForWidth(info_w)
+            if fb_h <= 0:
+                fb_h = self.lbl_test_feedback.sizeHint().height()
+            fb_h += 2
+
+        text_col_h = margins.top() + margins.bottom() + title_h + 2 + details_h + fb_h
+        right_h = margins.top() + margins.bottom() + max(
+            32,
+            self.lbl_status.sizeHint().height(),
+            self.btn_test.sizeHint().height(),
+        )
+        return max(64, lay_h + 6, text_col_h + 4, right_h + 4)
 
     def update_favicon(self, img: QtGui.QImage) -> None:
         if self._closing or img.isNull():
@@ -231,9 +293,10 @@ class SiteAuthRowWidget(QtWidgets.QFrame):
 
     def run_connection_test(self) -> None:
         self.btn_test.setEnabled(False)
-        self.btn_test.setText("Testando...")
+        self.btn_test.setText(tr("Testando..."))
         self.lbl_test_feedback.setVisible(True)
         _set_status_label(self.lbl_test_feedback, "statusInfo", "Verificando sessão com o servidor...")
+        self.layout_height_changed.emit()
 
         worker = _SessionTestWorker(self.site_info)
         worker.signals.finished.connect(self._on_test_finished)
@@ -245,12 +308,13 @@ class SiteAuthRowWidget(QtWidgets.QFrame):
             return
         try:
             self.btn_test.setEnabled(True)
-            self.btn_test.setText("Testar Sessão")
+            self.btn_test.setText(tr("Testar Sessão"))
             self.lbl_test_feedback.setVisible(True)
             if ok:
                 _set_status_label(self.lbl_test_feedback, "statusSuccess", message)
             else:
                 _set_status_label(self.lbl_test_feedback, "statusError", message)
+            self.layout_height_changed.emit()
         except RuntimeError:
             pass
 
@@ -315,6 +379,9 @@ class SettingsDialog(QtWidgets.QDialog):
 
         self.tabs = QtWidgets.QTabWidget(self)
         self.tabs.setObjectName("settingsTabs")
+        self.tabs.currentChanged.connect(
+            lambda idx: QtCore.QTimer.singleShot(0, self._sync_site_row_heights) if idx == 1 else None
+        )
 
         # --- Tab 1: Geral ---
         self.general_tab = QtWidgets.QWidget(self)
@@ -604,6 +671,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
         self.sites_list = QtWidgets.QListWidget(self._auth_right_container)
         self.sites_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
+        self.sites_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.sites_list.setSpacing(6)
         right_col.addWidget(self.sites_list, stretch=1)
 
@@ -1423,8 +1491,10 @@ class SettingsDialog(QtWidgets.QDialog):
             icon_img = get_or_create_site_favicon(dom, s["site_name"], favicons_dir, fetch_remote=False)
 
             row_widget = SiteAuthRowWidget(s, icon_img, parent=self.sites_list)
+            row_widget.layout_height_changed.connect(self._sync_site_row_heights)
             item = QtWidgets.QListWidgetItem(self.sites_list)
-            item.setSizeHint(QtCore.QSize(0, max(62, row_widget.sizeHint().height() + 4)))
+            avail_w = max(240, self.sites_list.viewport().width() - 4)
+            item.setSizeHint(QtCore.QSize(avail_w, row_widget.preferred_height_for_width(avail_w)))
             self.sites_list.addItem(item)
             self.sites_list.setItemWidget(item, row_widget)
             self.site_rows.append(row_widget)
@@ -1438,6 +1508,19 @@ class SettingsDialog(QtWidgets.QDialog):
                     )
                     self._favicon_workers.append(worker)
                     QtCore.QThreadPool.globalInstance().start(worker)
+
+        QtCore.QTimer.singleShot(0, self._sync_site_row_heights)
+
+    def _sync_site_row_heights(self) -> None:
+        if self._closing or not hasattr(self, "sites_list"):
+            return
+        avail_w = max(240, self.sites_list.viewport().width() - 4)
+        for i in range(self.sites_list.count()):
+            item = self.sites_list.item(i)
+            row = self.sites_list.itemWidget(item) if item is not None else None
+            if item is not None and isinstance(row, SiteAuthRowWidget):
+                h = row.preferred_height_for_width(avail_w)
+                item.setSizeHint(QtCore.QSize(avail_w, h))
 
     def _on_default_path_changed(self, text: str) -> None:
         clean = text.strip()
@@ -1527,10 +1610,12 @@ class SettingsDialog(QtWidgets.QDialog):
             self._auth_columns.setStretch(0, 5)
             self._auth_columns.setStretch(1, 6)
             self.sites_list.setMinimumHeight(0)
+        self._sync_site_row_heights()
 
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
         super().resizeEvent(event)
         self._update_responsive_layout()
+        self._sync_site_row_heights()
 
     def exec(self) -> int:
         return run_non_modal_dialog(self)

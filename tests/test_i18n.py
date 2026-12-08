@@ -185,3 +185,69 @@ def test_settings_dialog_and_main_window_live_retranslation(qapp, tmp_path):
 
     dlg.close()
     win.close()
+
+
+def test_site_auth_row_dynamic_height_no_clipping_and_en_us_labels(qapp, tmp_path):
+    from PySide6 import QtGui
+    from gallery_grabber.ui.settings_dialog import SiteAuthRowWidget
+
+    set_language("en_US")
+    long_site = {
+        "site_name": "Archive of Our Own / Ultra Long Community Gallery Name",
+        "domain": "very-long-gallery-subdomain.archiveofourown.org",
+        "cookie_count": 4,
+        "auth_cookie_names": ["PHPSESSID", "_session_id", "user_credentials", "remember_token"],
+        "earliest_expiry": 1893456000,
+        "status": "VALID",
+        "status_label": "🟢 Autenticado / Cookie Válido",
+    }
+    short_site = {
+        "site_name": "Pixiv",
+        "domain": "pixiv.net",
+        "cookie_count": 1,
+        "auth_cookie_names": ["PHPSESSID"],
+        "earliest_expiry": 0,
+        "status": "VALID",
+        "status_label": "🟢 Autenticado / Cookie Válido",
+    }
+    img = QtGui.QImage(32, 32, QtGui.QImage.Format.Format_ARGB32)
+    img.fill(0xFF0A84FF)
+
+    long_row = SiteAuthRowWidget(long_site, img)
+    short_row = SiteAuthRowWidget(short_site, img)
+
+    assert "Session:" in long_row.lbl_details.text()
+    assert "Expires:" in long_row.lbl_details.text()
+    assert long_row.lbl_status.text() == "Signed In / Valid Cookie"
+    assert long_row.btn_test.text() == "Test Session"
+
+    wrapped_h = long_row.preferred_height_for_width(340)
+    short_h = short_row.preferred_height_for_width(600)
+    assert wrapped_h > 64
+    assert wrapped_h > short_h
+
+    # Verify SettingsDialog._sync_site_row_heights applies dynamic height to QListWidgetItem
+    cfg = AppConfig(tmp_path / "auth_row_cfg.json")
+    cfg.language = "en_US"
+    cookies_file = cfg.config_file.parent / "cookies.txt"
+    cookies_file.parent.mkdir(parents=True, exist_ok=True)
+    cookies_file.write_text(
+        "# Netscape HTTP Cookie File\n"
+        ".gelbooru.com\tTRUE\t/\tFALSE\t1893456000\tPHPSESSID\tabc123\n"
+        ".gelbooru.com\tTRUE\t/\tFALSE\t1893456000\tuser_id\t42\n"
+        ".gelbooru.com\tTRUE\t/\tFALSE\t1893456000\tpass_hash\txyz789\n",
+        encoding="utf-8",
+    )
+    cfg.data["cookies_file"] = str(cookies_file)
+    cfg.save()
+
+    dlg = SettingsDialog(cfg, initial_tab=1)
+    dlg.resize(780, 560)
+    dlg.sites_list.setFixedWidth(300)
+    dlg._sync_site_row_heights()
+    qapp.processEvents()
+
+    assert dlg.sites_list.count() >= 1
+    item0 = dlg.sites_list.item(0)
+    assert item0.sizeHint().height() > 64
+    dlg.close()
