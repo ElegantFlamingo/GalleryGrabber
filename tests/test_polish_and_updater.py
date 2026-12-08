@@ -1010,3 +1010,54 @@ def test_frozen_ca_env_overwrites_stale_mount_and_clean_restart_env(tmp_path, mo
     assert "SSL_CERT_FILE" not in popen_envs[0]
     assert "APPDIR" not in popen_envs[0]
     assert "SSL_CERT_FILE" not in popen_envs[1]
+
+
+def test_pixiv_ugoira_mp4_postprocessor_and_zip_rename_guard(qapp, tmp_path, monkeypatch):
+    import shutil
+    from gallery_grabber.core.downloader import GalleryDLDownloader, build_pixiv_ugoira_args
+
+    monkeypatch.setattr(shutil, "which", lambda _bin: "/usr/bin/ffmpeg")
+    args = build_pixiv_ugoira_args()
+    assert args[0:2] == ["-o", "extractor.pixiv.ugoira=true"]
+    assert args[2] == "-o"
+    assert args[3].startswith("extractor.pixiv.postprocessors=")
+    pp = json.loads(args[3].split("=", 1)[1])
+    assert pp == [
+        {
+            "name": "ugoira",
+            "extension": "mp4",
+            "ffmpeg-location": "/usr/bin/ffmpeg",
+            "ffmpeg-args": ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+            "libx264-prevent-odd": True,
+            "keep-files": False,
+        }
+    ]
+
+    monkeypatch.setattr(shutil, "which", lambda _bin: None)
+    assert build_pixiv_ugoira_args() == []
+
+    # Selection batch metadata with a .zip target name must not clobber a converted .mp4
+    lib = tmp_path / "UgoiraLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "Pixiv", ["https://www.pixiv.net/en/users/1"])
+    converted_mp4 = folder.path / "pixiv_999.mp4"
+    converted_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+    dl = GalleryDLDownloader()
+    dl.current_folder = folder
+    dl.current_url = "https://www.pixiv.net/en/artworks/999"
+    dl.pending_selected_items = [
+        {
+            "url": "https://www.pixiv.net/en/artworks/999",
+            "filename": "pixiv_999_ugoira.zip",
+        }
+    ]
+    dl._stdout_buffer = f"{converted_mp4}\n"
+    dl._on_stdout(flush=True)
+
+    expected_mp4 = folder.path / "pixiv_999_ugoira.mp4"
+    assert expected_mp4.is_file()
+    assert not (folder.path / "pixiv_999_ugoira.zip").exists()
+    row = folder.db.get_item_by_filename("pixiv_999_ugoira.mp4")
+    assert row is not None
+    assert row["media_type"] == "video"

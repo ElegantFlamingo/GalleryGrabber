@@ -9,6 +9,7 @@ from datetime import datetime
 import json
 import os
 import re
+import shutil
 import sys
 import subprocess
 import urllib.parse
@@ -89,6 +90,29 @@ def get_gallery_dl_version() -> str:
         return res.stdout.strip()
     except Exception as e:
         return f"Indisponível ({e})"
+
+
+def build_pixiv_ugoira_args() -> list[str]:
+    """Enables Pixiv Ugoira extraction and lossless-color MP4 conversion when ffmpeg is available."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return []
+    postprocessors = [
+        {
+            "name": "ugoira",
+            "extension": "mp4",
+            "ffmpeg-location": ffmpeg_bin,
+            "ffmpeg-args": ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+            "libx264-prevent-odd": True,
+            "keep-files": False,
+        }
+    ]
+    return [
+        "-o",
+        "extractor.pixiv.ugoira=true",
+        "-o",
+        f"extractor.pixiv.postprocessors={json.dumps(postprocessors, ensure_ascii=False)}",
+    ]
 
 
 class GalleryDLDownloader(QtCore.QObject):
@@ -266,6 +290,7 @@ class GalleryDLDownloader(QtCore.QObject):
             "-f", FILENAME_FORMAT_STRING,
             "-o", "cookies-update=false",
             "-o", "extractor.pixiv.tags=original",
+            *build_pixiv_ugoira_args(),
             "--windows-filenames",
             "--no-input"
         ]
@@ -419,6 +444,11 @@ class GalleryDLDownloader(QtCore.QObject):
                         elif raw_target:
                             target_name = sanitize_filename(raw_target)
                             if target_name:
+                                if (
+                                    target_name.lower().endswith(".zip")
+                                    and potential_file.suffix.lower() != ".zip"
+                                ):
+                                    target_name = f"{Path(target_name).stem}{potential_file.suffix}"
                                 final_name = target_name
 
                         target_file = (target_dir / final_name).resolve()
