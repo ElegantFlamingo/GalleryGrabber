@@ -398,3 +398,70 @@ def test_exiting_folder_or_subfolder_deselects_media_and_selects_exited_folder(q
     assert card_by_name["Beta"].cover_canvas._selected is True
 
     win.close()
+
+
+def test_incremental_delete_container_swap_and_idle_opacity_effect(qapp, tmp_path):
+    from PySide6 import QtGui
+
+    root = tmp_path / "perf_lib"
+    root.mkdir()
+    folder = create_gallery_folder(root, "PerfGallery")
+
+    for i in range(4):
+        fname = f"media_{i}.png"
+        img = QtGui.QImage(32, 32, QtGui.QImage.Format.Format_RGB32)
+        img.fill(QtGui.QColor("#3A86FF"))
+        img.save(str(folder.path / fname), "PNG")
+    folder.db.sync_disk_files(folder.path)
+
+    pool = QtCore.QThreadPool()
+    explorer = FolderExplorerWidget(pool)
+    explorer.show_folder_contents(folder, sync_disk=False)
+    assert len(explorer.displayed_items) == 4
+
+    items = list(explorer.displayed_items)
+    first_key = items[0]["archive_key"]
+    second_key = items[1]["archive_key"]
+    third_key = items[2]["archive_key"]
+    fourth_key = items[3]["archive_key"]
+
+    surviving_card = explorer.media_cards[second_key]
+    dummy_pix = QtGui.QPixmap(32, 32)
+    dummy_pix.fill(QtGui.QColor("#FF006E"))
+    surviving_card.set_pixmap(dummy_pix)
+    surviving_card_id = id(surviving_card)
+
+    # 1. Idle MediaCard disables QGraphicsOpacityEffect; cut enables it; clearing disables it
+    assert surviving_card._thumb_opacity_effect.isEnabled() is False
+    assert surviving_card._thumb_opacity_effect.opacity() == 1.0
+    surviving_card.set_clipboard_state("cut")
+    assert surviving_card._thumb_opacity_effect.isEnabled() is True
+    assert surviving_card._thumb_opacity_effect.opacity() < 0.6
+    surviving_card.set_clipboard_state(None)
+    assert surviving_card._thumb_opacity_effect.isEnabled() is False
+
+    # 2. Incremental delete removes ONLY deleted card(s) and keeps surviving cards + thumbnails intact
+    opened: list[tuple[list, int]] = []
+    explorer.media_item_opened.connect(lambda lst, idx: opened.append((lst, idx)))
+
+    removed = explorer.remove_media_items_from_grid({first_key})
+    assert removed == 1
+    assert first_key not in explorer.media_cards
+    assert [it["archive_key"] for it in explorer.displayed_items] == [second_key, third_key, fourth_key]
+    assert explorer._rendered_media_count == 3
+    assert explorer.media_cards[second_key] is surviving_card
+    assert id(explorer.media_cards[second_key]) == surviving_card_id
+    assert surviving_card._raw_pixmap is not None and not surviving_card._raw_pixmap.isNull()
+
+    # Double-clicking surviving card (formerly index 1, now index 0) emits index 0 dynamically
+    surviving_card.double_clicked.emit(surviving_card.item)
+    assert len(opened) == 1 and opened[0][1] == 0
+
+    # 3. clear_grid() swaps grid_container in O(1)
+    old_container = explorer.grid_container
+    explorer.clear_grid()
+    assert explorer.grid_container is not old_container
+    assert explorer.flow_layout.count() == 0
+
+    pool.waitForDone(2000)
+    explorer.close()
