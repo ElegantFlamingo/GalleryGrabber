@@ -1023,12 +1023,18 @@ class SettingsDialog(QtWidgets.QDialog):
         _set_status_label(self.lbl_update_status, "statusSuccess", message)
 
         info = self._last_update_info
-        if info is not None and info.latest_version:
-            self.config.pending_changelog = {
+        pending_payload = (
+            {
                 "version": info.latest_version,
                 "notes": info.release_notes,
                 "release_url": info.release_url,
             }
+            if info is not None and info.latest_version
+            else None
+        )
+        is_win_script = isinstance(restart_info, dict) and restart_info.get("kind") == "windows_script"
+        if pending_payload and not is_win_script:
+            self.config.pending_changelog = pending_payload
 
         ans = QtWidgets.QMessageBox.question(
             self,
@@ -1039,6 +1045,8 @@ class SettingsDialog(QtWidgets.QDialog):
         )
         if ans == QtWidgets.QMessageBox.StandardButton.Yes:
             if trigger_app_restart(restart_info):
+                if pending_payload and is_win_script:
+                    self.config.pending_changelog = pending_payload
                 parent = self.parent()
                 self.accept()
                 if parent is not None and hasattr(parent, "quit_application"):
@@ -1053,6 +1061,12 @@ class SettingsDialog(QtWidgets.QDialog):
                     "statusWarning",
                     "Atualização instalada. Feche e abra o aplicativo manualmente para concluir.",
                 )
+        elif is_win_script:
+            _set_status_label(
+                self.lbl_update_status,
+                "statusWarning",
+                "No Windows, clique em 'Atualizar' novamente e confirme a reinicialização automática para substituir os arquivos.",
+            )
 
     @QtCore.Slot(bool, str)
     def _on_update_apply_completed(self, ok: bool, message: str) -> None:

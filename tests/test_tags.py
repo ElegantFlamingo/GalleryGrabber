@@ -311,3 +311,46 @@ def test_folder_excluded_tags_persistence_verifier_and_settings_ui(qtbot, tmp_pa
     dlg._on_excluded_tags_changed()
     assert reloaded.excluded_tags == ["beach", "comic", "sketch"]
     dlg.close()
+
+
+def test_global_search_ctrl_a_selects_all_beyond_initial_batch_and_120_items(qapp, qtbot, tmp_path):
+    from PySide6 import QtCore, QtTest
+    from gallery_grabber.ui.views import FEED_BATCH_SIZE, GlobalSearchViewWidget
+
+    lib = tmp_path / "ManyTagsLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "ManyTags", urls=[])
+    total_items = 140
+    for i in range(total_items):
+        p = folder.path / f"img_{i:03d}.jpg"
+        p.write_bytes(b"img")
+    folder.db.sync_disk_files(folder.path)
+    for row in folder.db.get_items(status="PRESENT"):
+        folder.db.add_tags(row["archive_key"], ["faust"])
+
+    view = GlobalSearchViewWidget()
+    qtbot.addWidget(view)
+    view.show()
+    view.activateWindow()
+    view.search([folder], "#faust")
+    qapp.processEvents()
+
+    assert len(view._entries) == total_items
+    assert len(view._cards) == FEED_BATCH_SIZE
+
+    view.search_edit.setFocus()
+    view._toggle_tag_in_query("faust")
+    view._toggle_tag_in_query("faust")
+    qapp.processEvents()
+    assert qapp.focusWidget() is view
+
+    QtTest.QTest.keyClick(view, QtCore.Qt.Key.Key_A, QtCore.Qt.KeyboardModifier.ControlModifier)
+    qapp.processEvents()
+    assert len(view.selected_keys) == total_items
+    assert all(card.is_selected is True for card in view._cards)
+
+    # Scrolling down renders the next batch and preserves visual selection
+    view._render_next_batch()
+    assert len(view._cards) == FEED_BATCH_SIZE * 2
+    assert all(card.is_selected is True for card in view._cards)
+    view.close()

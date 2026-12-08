@@ -587,3 +587,84 @@ def test_self_update_download_zip_appimage_and_changelog(qapp, tmp_path, monkeyp
     assert fb_info.available is True
     assert fb_info.latest_version == "v0.9.5"
     assert fb_info.asset_url == "https://github.com/example-user/GalleryGrabber/releases/download/v0.9.5/GalleryGrabber-x86_64.AppImage"
+
+
+def test_windows_update_ps1_script_and_changelog_version_guard(qapp, tmp_path, monkeypatch):
+    from gallery_grabber import __version__
+    from gallery_grabber.core.updater import _write_windows_update_script, trigger_app_restart
+    from gallery_grabber.ui.main_window import MainWindow
+
+    staging = tmp_path / "staging O'Reilly"
+    staging.mkdir()
+    src_dir = staging / "extracted"
+    install_dir = tmp_path / "install dir"
+    exe_path = install_dir / "GalleryGrabber.exe"
+
+    script_path = _write_windows_update_script(
+        source_dir=src_dir,
+        install_dir=install_dir,
+        exe_path=exe_path,
+        pid=4321,
+        staging_root=staging,
+    )
+    assert script_path.name == "apply_update.ps1"
+    raw_bytes = script_path.read_bytes()
+    assert raw_bytes.startswith(b"\xef\xbb\xbf")  # UTF-8 BOM for PowerShell 5.1
+    text = script_path.read_text(encoding="utf-8-sig")
+    assert "Wait-Process -Id $parentPid -Timeout 30" in text
+    assert "robocopy" in text
+    assert "Start-Process -FilePath $exePath" in text
+    assert "staging O''Reilly" in text
+
+    popen_calls = []
+
+    class _DummyProc:
+        pass
+
+    def _fake_popen(cmd, **kwargs):
+        popen_calls.append((cmd, kwargs))
+        return _DummyProc()
+
+    monkeypatch.setattr("gallery_grabber.core.updater.subprocess.Popen", _fake_popen)
+    assert trigger_app_restart({"kind": "windows_script", "script": str(script_path)}) is True
+    assert len(popen_calls) == 1
+    cmd, kwargs = popen_calls[0]
+    assert cmd[0] == "powershell.exe"
+    assert "-File" in cmd and str(script_path) in cmd
+    detached_flag = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+    assert (kwargs["creationflags"] & detached_flag) == 0
+
+    # Pending changelog is ignored if the installed version is still older than target
+    cfg = AppConfig(tmp_path / "cl_guard.json")
+    cfg.default_folder = tmp_path / "lib"
+    cfg.default_folder.mkdir(parents=True, exist_ok=True)
+    cfg.minimize_to_tray = False
+    cfg.pending_changelog = {
+        "version": "v99.0.0",
+        "notes": "Should not open on un-updated build",
+        "release_url": "https://github.com/example-user/GalleryGrabber/releases/tag/v99.0.0",
+    }
+    win = MainWindow(config=cfg)
+    shown_versions = []
+
+    class _FakeChangelogDlg:
+        def __init__(self, version, notes, release_url, parent=None):
+            shown_versions.append(version)
+
+        def exec(self):
+            return 1
+
+    monkeypatch.setattr("gallery_grabber.ui.main_window.ChangelogDialog", _FakeChangelogDlg)
+    assert win._show_pending_changelog_if_any() is False
+    assert cfg.pending_changelog is None
+    assert shown_versions == []
+
+    # Same or older target version shows the changelog
+    cfg.pending_changelog = {
+        "version": f"v{__version__}",
+        "notes": "Applied changelog",
+        "release_url": "https://github.com/example-user/GalleryGrabber/releases",
+    }
+    assert win._show_pending_changelog_if_any() is True
+    assert shown_versions == [f"v{__version__}"]
+    win.close()

@@ -928,6 +928,7 @@ class FeedViewWidget(_MultiColMediaView):
         else:
             parts.append(token)
         self.search_edit.setText(" ".join(parts))
+        self.setFocus()
 
     def _rebuild_tag_chips(self, tag_counts: dict[str, int]) -> None:
         while self.tag_chips_layout.count():
@@ -1293,6 +1294,7 @@ class GlobalSearchViewWidget(_MultiColMediaView):
         else:
             parts.append(token)
         self.search_edit.setText(" ".join(parts))
+        self.setFocus()
 
     def _rebuild_tag_chips(self, tag_counts: dict[str, int]) -> None:
         while self.tag_chips_layout.count():
@@ -1383,7 +1385,7 @@ class GlobalSearchViewWidget(_MultiColMediaView):
             key=lambda pair: (str(pair[1].get("created_at") or ""), int(pair[1].get("id") or 0)),
             reverse=True,
         )
-        entries = matches[:120]
+        entries = matches
         if self._query:
             self.lbl_subtitle.setText(f'{len(matches)} resultado(s) para "{self._query}"')
         else:

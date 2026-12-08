@@ -153,13 +153,17 @@ class FolderSettingsDialog(QtWidgets.QDialog):
 
         self.tabs.addTab(sources_tab, "Links de Origem")
 
-        # Tab 1: Options
-        options_tab = QtWidgets.QWidget(self.tabs)
-        opt_layout = QtWidgets.QVBoxLayout(options_tab)
-        opt_layout.setContentsMargins(0, 8, 0, 0)
+        # Tab 1: Options (scrollable so all controls remain accessible on smaller screens)
+        options_tab = QtWidgets.QScrollArea(self.tabs)
+        options_tab.setObjectName("transparentScroll")
+        options_tab.setWidgetResizable(True)
+        options_tab.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        options_content = QtWidgets.QWidget(options_tab)
+        opt_layout = QtWidgets.QVBoxLayout(options_content)
+        opt_layout.setContentsMargins(0, 8, 4, 0)
         opt_layout.setSpacing(12)
 
-        sync_card = QtWidgets.QFrame(options_tab)
+        sync_card = QtWidgets.QFrame(options_content)
         sync_card.setObjectName("cardFrame")
         sc_layout = QtWidgets.QVBoxLayout(sync_card)
         sc_layout.setContentsMargins(14, 12, 14, 12)
@@ -208,7 +212,7 @@ class FolderSettingsDialog(QtWidgets.QDialog):
 
         opt_layout.addWidget(sync_card)
 
-        tags_filter_card = QtWidgets.QFrame(options_tab)
+        tags_filter_card = QtWidgets.QFrame(options_content)
         tags_filter_card.setObjectName("cardFrame")
         tf_layout = QtWidgets.QVBoxLayout(tags_filter_card)
         tf_layout.setContentsMargins(14, 14, 14, 14)
@@ -233,11 +237,12 @@ class FolderSettingsDialog(QtWidgets.QDialog):
 
         opt_layout.addWidget(tags_filter_card)
 
-        self.lbl_created_at = QtWidgets.QLabel("", options_tab)
+        self.lbl_created_at = QtWidgets.QLabel("", options_content)
         self.lbl_created_at.setObjectName("subMutedLabel")
         opt_layout.addWidget(self.lbl_created_at)
         opt_layout.addStretch()
 
+        options_tab.setWidget(options_content)
         self.tabs.addTab(options_tab, "Opções")
         layout.addWidget(self.tabs, stretch=1)
 

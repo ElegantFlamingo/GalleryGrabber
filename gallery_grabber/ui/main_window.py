@@ -23,7 +23,7 @@ from gallery_grabber.core.operations import ClipboardManager, safe_remove_path
 from gallery_grabber.core.slideshow import sort_slideshow_items
 from gallery_grabber.core.system_integration import send_desktop_notification
 from gallery_grabber.core.thumbnails import create_thumbnail_thread_pool
-from gallery_grabber.core.updater import UpdateCheckWorker
+from gallery_grabber.core.updater import UpdateCheckWorker, parse_semver
 from gallery_grabber.ui.first_boot import FirstBootDialog
 from gallery_grabber.ui.duplicates_dialog import DuplicatesDialog
 from gallery_grabber.ui.folder_settings_dialog import FolderSettingsDialog
@@ -1037,8 +1037,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if not isinstance(payload, dict):
             return False
         self.config.pending_changelog = None
+        target_ver = str(payload.get("version") or "").strip()
+        if target_ver and parse_semver(__version__) < parse_semver(target_ver):
+            return False
         dlg = ChangelogDialog(
-            version=str(payload.get("version") or __version__),
+            version=target_ver or __version__,
             notes=str(payload.get("notes") or ""),
             release_url=str(payload.get("release_url") or ""),
             parent=self,

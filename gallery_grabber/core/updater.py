@@ -506,26 +506,37 @@ def _write_windows_update_script(
     pid: int,
     staging_root: Path,
 ) -> Path:
-    """Creates a helper .bat script to swap frozen Windows files once the app exits."""
-    script_path = staging_root / "apply_update.bat"
+    """Creates a PowerShell helper script to swap frozen Windows files once the app exits."""
+    script_path = staging_root / "apply_update.ps1"
+
+    def _ps_quote(value: Path | str) -> str:
+        return "'" + str(value).replace("'", "''") + "'"
+
     script_content = (
-        "@echo off\r\n"
-        "setlocal\r\n"
-        "set /a count=0\r\n"
-        ":waitloop\r\n"
-        f'tasklist /FI "PID eq {int(pid)}" 2>NUL | find /I "{int(pid)}" >NUL\r\n'
-        "if not errorlevel 1 (\r\n"
-        "    set /a count+=1\r\n"
-        "    if %count% LSS 20 (\r\n"
-        "        timeout /t 1 /nobreak >nul\r\n"
-        "        goto waitloop\r\n"
-        "    )\r\n"
-        ")\r\n"
-        f'robocopy "{source_dir}" "{install_dir}" /E /IS /IT /R:5 /W:1 >nul\r\n'
-        f'start "" "{exe_path}"\r\n'
-        f'start /b "" cmd /c "timeout /t 2 /nobreak >nul & rmdir /S /Q ""{staging_root}"""\r\n'
+        f"$parentPid = {int(pid)}\n"
+        f"$sourceDir = {_ps_quote(source_dir)}\n"
+        f"$installDir = {_ps_quote(install_dir)}\n"
+        f"$exePath = {_ps_quote(exe_path)}\n"
+        f"$stagingRoot = {_ps_quote(staging_root)}\n"
+        "Wait-Process -Id $parentPid -Timeout 30 -ErrorAction SilentlyContinue\n"
+        "Start-Sleep -Milliseconds 600\n"
+        "$copied = $false\n"
+        "for ($i = 0; $i -lt 8; $i++) {\n"
+        "    & robocopy $sourceDir $installDir /E /IS /IT /R:3 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null\n"
+        "    if ($LASTEXITCODE -lt 8) {\n"
+        "        $copied = $true\n"
+        "        break\n"
+        "    }\n"
+        "    Start-Sleep -Milliseconds 700\n"
+        "}\n"
+        "if (-not $copied) {\n"
+        "    Copy-Item -Path (Join-Path $sourceDir '*') -Destination $installDir -Recurse -Force -ErrorAction SilentlyContinue\n"
+        "}\n"
+        "Start-Process -FilePath $exePath -WorkingDirectory $installDir\n"
+        "Start-Sleep -Seconds 1\n"
+        "Remove-Item -LiteralPath $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue\n"
     )
-    script_path.write_text(script_content, encoding="utf-8")
+    script_path.write_text(script_content, encoding="utf-8-sig")
     return script_path
 
 
@@ -578,7 +589,7 @@ def install_update(
             staged.unlink(missing_ok=True)
             return False, f"Falha ao instalar AppImage: {exc}", None
 
-    # Windows frozen self-update via staging ZIP + apply_update.bat
+    # Windows frozen self-update via staging ZIP + apply_update.ps1
     if sys.platform == "win32" and getattr(sys, "frozen", False):
         staging_root = Path(tempfile.gettempdir()) / f"GalleryGrabber_update_{os.getpid()}"
         try:
@@ -610,7 +621,7 @@ def install_update(
                 {"kind": "windows_script", "script": str(script_path)},
             )
         except InterruptedError as exc:
-            shutil.rmtree(staging_root, ignore_ok=True) if False else shutil.rmtree(staging_root, ignore_errors=True)
+            shutil.rmtree(staging_root, ignore_errors=True)
             return False, str(exc), None
         except Exception as exc:
             shutil.rmtree(staging_root, ignore_errors=True)
@@ -629,8 +640,26 @@ def trigger_app_restart(restart_info: dict | None) -> bool:
             script = str(restart_info.get("script") or "").strip()
             if not script:
                 return False
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-            subprocess.Popen(["cmd.exe", "/c", script], creationflags=flags, close_fds=True)
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+            )
+            subprocess.Popen(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-File",
+                    script,
+                ],
+                creationflags=flags,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
             return True
         cmd = restart_info.get("cmd")
         if isinstance(cmd, list) and cmd:
