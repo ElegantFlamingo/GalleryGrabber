@@ -319,10 +319,10 @@ class _MultiColMediaView(QtWidgets.QWidget):
         self._size_preset_buttons = {}
         for key in ("small", "medium", "large"):
             btn = QtWidgets.QPushButton(labels[key], parent)
-            btn.setObjectName("filterTabBtn")
+            btn.setObjectName("sizePresetBtn")
             btn.setCheckable(True)
             btn.setChecked(self._active_size_preset == key)
-            btn.setFixedSize(28, 28)
+            btn.setFixedSize(30, 28)
             btn.setToolTip(tips[key])
             btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, k=key: self.set_size_preset(k))

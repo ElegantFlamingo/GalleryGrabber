@@ -425,8 +425,9 @@ def test_incremental_delete_container_swap_and_idle_opacity_effect(qapp, tmp_pat
     third_key = items[2]["archive_key"]
     fourth_key = items[3]["archive_key"]
 
-    # First media card flows inline next to Nova Subpasta on row 0 (not isolated on row 1)
+    # First media card flows inline next to Nova Subpasta on row 0 and matches its exact size
     assert explorer.add_subfolder_card is not None
+    assert explorer.add_subfolder_card.size() == explorer.media_cards[first_key].size()
     assert explorer.media_cards[first_key].pos().y() == 0
     assert explorer.media_cards[first_key].pos().x() > 0
 

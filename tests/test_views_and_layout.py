@@ -253,4 +253,17 @@ def test_context_menus_in_tags_feed_favorites_and_sidebar_folders(qapp, tmp_path
     assert "Excluir Pasta do Disco" in seen_sidebar_actions[-1]
     assert len(dup_targets) == 1 and dup_targets[0].path == folder.path
 
+    # 4. Size preset buttons (P / M / G) across all views use dedicated unclipped sizePresetBtn style
+    for w_group in (
+        win.explorer._folder_size_preset_buttons,
+        win.explorer._size_preset_buttons,
+        win.feed_view._size_preset_buttons,
+        win.favorites_view._size_preset_buttons,
+        win.global_search_view._size_preset_buttons,
+    ):
+        assert [w_group[k].text() for k in ("small", "medium", "large")] == ["P", "M", "G"]
+        for btn in w_group.values():
+            assert btn.objectName() == "sizePresetBtn"
+            assert btn.width() >= 30
+
     win.close()

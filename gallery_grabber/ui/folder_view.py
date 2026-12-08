@@ -420,11 +420,12 @@ class SkeletonFolderCard(QtWidgets.QFrame):
 
     def set_card_width(self, card_width: int) -> None:
         w = max(120, min(360, int(card_width)))
-        h = RealSubfolderCard.height_for_width(w)
+        h = int(w * 1.16)
+        canvas_h = h if not self._show_title else max(84, h - 34)
         self.card_width = w
         self.card_height = h
         self.setFixedSize(w, h)
-        self.cover_canvas.set_canvas_size(w, int(w * 0.78))
+        self.cover_canvas.set_canvas_size(w, canvas_h)
         fm = QtGui.QFontMetrics(self.title_lbl.font())
         self.title_lbl.setText(fm.elidedText(self.title_text, QtCore.Qt.TextElideMode.ElideRight, max(40, w - 12)))
 
@@ -1432,10 +1433,10 @@ class FolderExplorerWidget(QtWidgets.QWidget):
             "large": "Pastas Grandes (atalho: Ctrl+Scroll)",
         }
         for key, btn in self._folder_size_preset_buttons.items():
-            btn.setObjectName("filterTabBtn")
+            btn.setObjectName("sizePresetBtn")
             btn.setCheckable(True)
             btn.setChecked(key == "medium")
-            btn.setFixedWidth(30)
+            btn.setFixedSize(30, 28)
             btn.setToolTip(folder_preset_tips[key])
             btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _checked=False, k=key: self.set_folder_size_preset(k))
@@ -1515,10 +1516,10 @@ class FolderExplorerWidget(QtWidgets.QWidget):
             "large": "Ícones Grandes (atalho: Ctrl+Scroll)",
         }
         for key, btn in self._size_preset_buttons.items():
-            btn.setObjectName("filterTabBtn")
+            btn.setObjectName("sizePresetBtn")
             btn.setCheckable(True)
             btn.setChecked(key == "medium")
-            btn.setFixedWidth(30)
+            btn.setFixedSize(30, 28)
             btn.setToolTip(preset_tips[key])
             btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _checked=False, k=key: self.set_size_preset(k))
@@ -1876,7 +1877,12 @@ class FolderExplorerWidget(QtWidgets.QWidget):
             sub_only_rows = sub_count // cols
         media_rows = max(0, total_rows - sub_only_rows)
         sub_row_height = RealSubfolderCard.height_for_width(self.card_width)
-        return (sub_only_rows * sub_row_height) + (media_rows * card_height) + max(0, total_rows - 1) * spacing
+        row0_extra = (
+            max(0, card_height - sub_row_height)
+            if (sub_only_rows >= 1 and getattr(self, "add_subfolder_card", None) is not None)
+            else 0
+        )
+        return (sub_only_rows * sub_row_height) + row0_extra + (media_rows * card_height) + max(0, total_rows - 1) * spacing
 
     def _sub_only_rows_offset(self, cols: int) -> tuple[int, int, int]:
         sub_count = len(self.subfolder_cards) + (1 if self.add_subfolder_card else 0)
@@ -1884,8 +1890,14 @@ class FolderExplorerWidget(QtWidgets.QWidget):
             return 0, 0, 0
         sub_only_rows = sub_count // cols
         sub_row_h = RealSubfolderCard.height_for_width(self.card_width)
+        card_h = int(self.card_width * 1.16)
+        row0_extra = (
+            max(0, card_h - sub_row_h)
+            if (sub_only_rows >= 1 and self.add_subfolder_card is not None)
+            else 0
+        )
         spacing = self._grid_vertical_spacing()
-        sub_offset = sub_only_rows * (sub_row_h + spacing)
+        sub_offset = sub_only_rows * (sub_row_h + spacing) + row0_extra
         return sub_count, sub_only_rows, sub_offset
 
     def _media_slot_geometry(self, media_idx: int, cols: int) -> tuple[int, int]:
@@ -2525,13 +2537,14 @@ class FolderExplorerWidget(QtWidgets.QWidget):
 
         # A) Render skeleton New Subfolder card first (at 0,0) + Real Subfolders at current level
         if self.view_mode == "real":
+            card_h = int(self.card_width * 1.16)
             self.add_subfolder_card = SkeletonFolderCard(
                 "Nova Subpasta",
                 icon_name="download",
                 hint_text="Nova Subpasta",
                 card_width=self.card_width,
-                card_height=RealSubfolderCard.height_for_width(self.card_width),
-                canvas_height=int(self.card_width * 0.78),
+                card_height=card_h,
+                canvas_height=card_h,
                 accept_folder_drops=False,
                 show_title=False,
                 parent=self.grid_container,

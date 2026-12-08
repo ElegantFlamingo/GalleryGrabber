@@ -408,6 +408,28 @@ QPushButton#filterTabBtn:checked {{
     font-weight: 600;
 }}
 
+/* Compact P / M / G Card Size Preset Buttons */
+QPushButton#sizePresetBtn {{
+    background-color: transparent;
+    color: {p['text_secondary']};
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 0px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+QPushButton#sizePresetBtn:hover {{
+    background-color: {p['bg_button_hover']};
+    color: {p['text_primary']};
+}}
+
+QPushButton#sizePresetBtn:checked {{
+    background-color: {p['accent_soft_bg']};
+    color: {p['accent_text']};
+    border: 1px solid {p['accent_border']};
+}}
+
 /* PushButtons */
 QPushButton {{
     background-color: {p['bg_button']};
