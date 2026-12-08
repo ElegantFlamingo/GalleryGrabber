@@ -1073,6 +1073,38 @@ def install_update(
     return False, "Não foi possível instalar automaticamente neste formato. Baixe pela página da Release.", None
 
 
+def _build_clean_restart_env(for_windows_script: bool = False) -> dict[str, str]:
+    """Removes transient frozen/mount env vars so a restarted build re-initializes cleanly."""
+    env = dict(os.environ)
+    transient_vars = [
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "_MEIPASS2",
+        "_PYI_ARCHIVE_FILE",
+        "_PYI_SPLASH_IPC",
+        "_PYI_PARENT_PROCESS_LEVEL",
+    ]
+    if not for_windows_script:
+        transient_vars.extend([
+            "APPDIR",
+            "APPIMAGE",
+            "ARGV0",
+            "OWD",
+            "LD_LIBRARY_PATH",
+            "QT_PLUGIN_PATH",
+            "QT_QPA_PLATFORM_PLUGIN_PATH",
+        ])
+    for key in transient_vars:
+        env.pop(key, None)
+
+    if not for_windows_script and "PATH" in env:
+        clean_parts = [p for p in env["PATH"].split(os.pathsep) if "/tmp/.mount_" not in p]
+        env["PATH"] = os.pathsep.join(clean_parts)
+    return env
+
+
 def trigger_app_restart(restart_info: dict | None) -> bool:
     """Launches the newly updated application instance (or Windows swap helper)."""
     if not isinstance(restart_info, dict):
@@ -1098,6 +1130,7 @@ def trigger_app_restart(restart_info: dict | None) -> bool:
                     script,
                 ],
                 creationflags=flags,
+                env=_build_clean_restart_env(for_windows_script=True),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -1106,7 +1139,13 @@ def trigger_app_restart(restart_info: dict | None) -> bool:
             return True
         cmd = restart_info.get("cmd")
         if isinstance(cmd, list) and cmd:
-            subprocess.Popen(cmd, start_new_session=True, close_fds=True, **_no_window_kwargs())
+            subprocess.Popen(
+                cmd,
+                start_new_session=True,
+                close_fds=True,
+                env=_build_clean_restart_env(for_windows_script=False),
+                **_no_window_kwargs(),
+            )
             return True
     except Exception:
         return False

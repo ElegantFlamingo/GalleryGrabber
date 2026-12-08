@@ -11,17 +11,35 @@ def _ensure_frozen_path() -> None:
     """Prepend bundled executable directory to PATH and configure CA certs for frozen builds."""
     if getattr(sys, "frozen", False):
         exe_dir = str(Path(sys.executable).resolve().parent)
+        mount_match = None
+        if "/tmp/.mount_" in exe_dir:
+            prefix, rest = exe_dir.split("/tmp/.mount_", 1)
+            mount_match = f"{prefix}/tmp/.mount_{rest.split('/', 1)[0]}"
+
         cur_path = os.environ.get("PATH", "")
-        parts = cur_path.split(os.pathsep) if cur_path else []
+        parts = [
+            p
+            for p in (cur_path.split(os.pathsep) if cur_path else [])
+            if "/tmp/.mount_" not in p or (mount_match and p.startswith(mount_match))
+        ]
         if exe_dir not in parts:
-            os.environ["PATH"] = f"{exe_dir}{os.pathsep}{cur_path}" if cur_path else exe_dir
+            parts.insert(0, exe_dir)
+        os.environ["PATH"] = os.pathsep.join(parts)
+
         try:
             import certifi
 
             ca_path = certifi.where()
             if ca_path and Path(ca_path).is_file():
-                os.environ.setdefault("SSL_CERT_FILE", ca_path)
-                os.environ.setdefault("REQUESTS_CA_BUNDLE", ca_path)
+                for env_key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+                    cur = str(os.environ.get(env_key) or "").strip()
+                    if (
+                        not cur
+                        or not Path(cur).is_file()
+                        or "/tmp/.mount_" in cur
+                        or "_MEI" in cur
+                    ):
+                        os.environ[env_key] = ca_path
         except Exception:
             pass
 

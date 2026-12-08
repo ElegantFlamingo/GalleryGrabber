@@ -932,3 +932,81 @@ def test_dialog_embeds_as_in_window_overlay_without_second_toplevel(qapp, tmp_pa
     assert standalone_obs["is_window"] is True
 
     win.close()
+
+
+def test_frozen_ca_env_overwrites_stale_mount_and_clean_restart_env(tmp_path, monkeypatch):
+    import sys
+    import certifi
+    from gallery_grabber.__main__ import _ensure_frozen_path
+    from gallery_grabber.core.updater import _build_clean_restart_env, trigger_app_restart
+
+    real_ca = certifi.where()
+    assert Path(real_ca).is_file()
+
+    # Create a simulated current mount exe directory and an external custom CA
+    cur_mount = tmp_path / "tmp" / ".mount_gallerNEW123" / "usr" / "bin"
+    cur_mount.mkdir(parents=True)
+    fake_exe = cur_mount / "GalleryGrabber"
+    fake_exe.write_text("", encoding="utf-8")
+
+    # Even if an old mount CA file still exists during unmount race, /tmp/.mount_ MUST be overwritten
+    old_mount_ca = tmp_path / "tmp" / ".mount_gallerOLD999" / "usr" / "bin" / "_internal" / "certifi" / "cacert.pem"
+    old_mount_ca.parent.mkdir(parents=True)
+    old_mount_ca.write_text("OLD", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    monkeypatch.setenv("SSL_CERT_FILE", "/tmp/.mount_gallerOLD999/usr/bin/_internal/certifi/cacert.pem")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tmp_path / "nonexistent" / "cacert.pem"))
+    monkeypatch.setenv(
+        "PATH",
+        f"/tmp/.mount_gallerOLD999/usr/bin{os.pathsep}/usr/bin",
+    )
+
+    _ensure_frozen_path()
+    assert os.environ["SSL_CERT_FILE"] == real_ca
+    assert os.environ["REQUESTS_CA_BUNDLE"] == real_ca
+    assert "/tmp/.mount_gallerOLD999/usr/bin" not in os.environ["PATH"].split(os.pathsep)
+    assert str(cur_mount) in os.environ["PATH"].split(os.pathsep)
+    assert "/usr/bin" in os.environ["PATH"].split(os.pathsep)
+
+    # A valid external custom CA bundle (not inside /tmp/.mount_ or _MEI) is respected
+    custom_ca = tmp_path / "custom-corp-ca.pem"
+    custom_ca.write_text("CUSTOM_CA", encoding="utf-8")
+    monkeypatch.setenv("SSL_CERT_FILE", str(custom_ca))
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(custom_ca))
+    _ensure_frozen_path()
+    assert os.environ["SSL_CERT_FILE"] == str(custom_ca)
+    assert os.environ["REQUESTS_CA_BUNDLE"] == str(custom_ca)
+
+    # _build_clean_restart_env & trigger_app_restart scrub transient bundle/mount env vars
+    monkeypatch.setenv("APPDIR", "/tmp/.mount_gallerOLD999/usr")
+    monkeypatch.setenv("APPIMAGE", "/home/user/GalleryGrabber.AppImage")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/.mount_gallerOLD999/usr/lib")
+    monkeypatch.setenv("SSL_CERT_FILE", "/tmp/.mount_gallerOLD999/usr/bin/_internal/certifi/cacert.pem")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/tmp/.mount_gallerOLD999/usr/bin/_internal/certifi/cacert.pem")
+    monkeypatch.setenv("PATH", f"/tmp/.mount_gallerOLD999/usr/bin{os.pathsep}/usr/bin")
+
+    linux_env = _build_clean_restart_env(for_windows_script=False)
+    for k in ("APPDIR", "APPIMAGE", "LD_LIBRARY_PATH", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+        assert k not in linux_env
+    assert "/tmp/.mount_gallerOLD999/usr/bin" not in linux_env["PATH"].split(os.pathsep)
+    assert "/usr/bin" in linux_env["PATH"].split(os.pathsep)
+
+    win_env = _build_clean_restart_env(for_windows_script=True)
+    for k in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "PYTHONHOME", "_MEIPASS2"):
+        assert k not in win_env
+
+    popen_envs = []
+
+    def _fake_popen(_cmd, **kwargs):
+        popen_envs.append(kwargs.get("env"))
+        return object()
+
+    monkeypatch.setattr("gallery_grabber.core.updater.subprocess.Popen", _fake_popen)
+    assert trigger_app_restart({"kind": "appimage", "cmd": ["/home/user/GalleryGrabber.AppImage"]}) is True
+    assert trigger_app_restart({"kind": "windows_script", "script": "C:/temp/apply_update.ps1"}) is True
+    assert len(popen_envs) == 2
+    assert "SSL_CERT_FILE" not in popen_envs[0]
+    assert "APPDIR" not in popen_envs[0]
+    assert "SSL_CERT_FILE" not in popen_envs[1]
