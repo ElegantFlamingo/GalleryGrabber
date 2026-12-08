@@ -4,10 +4,13 @@ Exact and perceptual visual duplicate detector (hash_partial + 64-bit dHash via 
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from PySide6 import QtCore, QtGui
 
 from gallery_grabber.core.thumbnails import get_thumb_filename
+
+logger = logging.getLogger(__name__)
 
 
 def safe_read_scaled_qimage(
@@ -216,19 +219,27 @@ def find_duplicates(
     allowed_type = norm_type if norm_type in ("image", "video", "gif") else None
 
     records: list[dict] = []
+    single_folder_scan = len(folders) == 1
     for folder in folders:
         if callable(cancel_check) and cancel_check():
             return []
+        folder_path = Path(folder.path)
+        if single_folder_scan and folder_path.is_dir() and hasattr(folder.db, "sync_disk_files"):
+            try:
+                folder.db.sync_disk_files(folder_path, cancel_check=cancel_check)
+            except Exception as exc:
+                logger.warning("Falha ao sincronizar '%s' antes do scan de duplicatas: %s", folder_path, exc)
         try:
             rows = [dict(r) for r in folder.db.get_items(status="PRESENT")]
-        except Exception:
+        except Exception as exc:
+            logger.warning("Falha ao ler banco de '%s' no scan de duplicatas: %s", folder_path, exc)
             continue
-        if not rows and Path(folder.path).is_dir() and hasattr(folder.db, "sync_disk_files"):
+        if not rows and not single_folder_scan and folder_path.is_dir() and hasattr(folder.db, "sync_disk_files"):
             try:
-                folder.db.sync_disk_files(folder.path, cancel_check=cancel_check)
+                folder.db.sync_disk_files(folder_path, cancel_check=cancel_check)
                 rows = [dict(r) for r in folder.db.get_items(status="PRESENT")]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Falha ao sincronizar pasta vazia '%s' no scan de duplicatas: %s", folder_path, exc)
         for row_idx, row in enumerate(rows):
             if row_idx % 50 == 0 and callable(cancel_check) and cancel_check():
                 return []

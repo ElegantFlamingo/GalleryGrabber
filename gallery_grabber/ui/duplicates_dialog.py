@@ -476,7 +476,10 @@ class DuplicatesDialog(QtWidgets.QDialog):
         self.resize(980, 700)
         self.setMinimumSize(720, 520)
         self._setup_ui()
-        QtCore.QTimer.singleShot(0, self._run_initial_scan)
+        if self._target_folder is not None:
+            QtCore.QTimer.singleShot(0, self._run_initial_scan)
+        else:
+            self.lbl_status.setText("Escolha o escopo e clique em Escanear para procurar duplicatas.")
 
     def _run_initial_scan(self) -> None:
         if not self._scan_completed and not self._scanning:
@@ -723,6 +726,10 @@ class DuplicatesDialog(QtWidgets.QDialog):
         surface_layout.addWidget(footer)
 
     def _sync_scope_folders(self) -> None:
+        idx = self.combo_scope.currentIndex()
+        if 1 <= idx <= len(self._all_folders):
+            self._folders = [self._all_folders[idx - 1]]
+            return
         chosen = self.combo_scope.currentData()
         self._folders = [chosen] if chosen is not None else list(self._all_folders)
 
@@ -839,7 +846,8 @@ class DuplicatesDialog(QtWidgets.QDialog):
             self.lbl_status.setText("Escaneamento cancelado")
 
     def _on_scan_progress(self, done: int, total: int, message: str) -> None:
-        if self._scan_worker is None:
+        sender = self.sender()
+        if self._scan_worker is None or (sender is not None and sender is not self._scan_worker):
             return
         if total > 0:
             self.progress_bar.setRange(0, total)
@@ -850,6 +858,9 @@ class DuplicatesDialog(QtWidgets.QDialog):
             self.lbl_status.setText(message)
 
     def _on_worker_finished(self, groups: list, cancelled: bool) -> None:
+        sender = self.sender()
+        if sender is not None and sender is not self._scan_worker:
+            return
         worker = self._scan_worker
         self._scan_worker = None
         if worker is not None:

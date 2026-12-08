@@ -570,9 +570,19 @@ def test_scope_change_auto_rescans_and_syncs_unindexed_folder(qapp, tmp_path):
     p2.write_bytes(p1.read_bytes())
 
     dlg = DuplicatesDialog([empty_folder, dup_folder], target_folder=None)
-    # Wait for initial whole-library scan to start & confirm scope dropdown stays enabled
+    # Sidebar open (target_folder=None) must NOT auto-start a scan
     qapp.processEvents()
     assert dlg.combo_scope.isEnabled() is True
+    assert dlg._scanning is False
+    assert dlg._scan_completed is False
+    assert "escanear" in dlg.lbl_status.text().lower()
+
+    # Select dup_folder and click Escanear -> syncs unindexed files & finds duplicate group
+    dup_idx = dlg.combo_scope.findData(dup_folder)
+    assert dup_idx > 0
+    dlg.combo_scope.setCurrentIndex(dup_idx)
+    assert dlg._scanning is False
+    dlg.btn_scan.click()
 
     deadline = time.monotonic() + 5.0
     while (not dlg._scan_completed or dlg._scanning) and time.monotonic() < deadline:
@@ -580,9 +590,11 @@ def test_scope_change_auto_rescans_and_syncs_unindexed_folder(qapp, tmp_path):
         time.sleep(0.02)
 
     assert dlg._scan_completed is True
+    assert dlg._folders == [dup_folder]
     assert len(dlg._groups) == 1
+    assert {e["item"]["filename"] for e in dlg._groups[0]["items"]} == {"art_a.png", "art_b.png"}
 
-    # Switch scope to empty_folder -> auto-rescans -> 0 groups
+    # Switch scope to empty_folder after completed scan -> auto-rescans -> 0 groups
     empty_idx = dlg.combo_scope.findData(empty_folder)
     assert empty_idx > 0
     dlg.combo_scope.setCurrentIndex(empty_idx)
@@ -595,9 +607,7 @@ def test_scope_change_auto_rescans_and_syncs_unindexed_folder(qapp, tmp_path):
     assert dlg._folders == [empty_folder]
     assert len(dlg._groups) == 0
 
-    # Switch scope to dup_folder without clicking "Escanear" -> auto-rescans & finds group
-    dup_idx = dlg.combo_scope.findData(dup_folder)
-    assert dup_idx > 0
+    # Switch scope back to dup_folder -> auto-rescans & finds group again
     dlg.combo_scope.setCurrentIndex(dup_idx)
 
     deadline = time.monotonic() + 5.0
