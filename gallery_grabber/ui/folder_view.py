@@ -120,6 +120,41 @@ def _folder_silhouette_path(w: int, h: int, tab_h: int = 12, r: int = 13) -> tup
     return path, body_top
 
 
+def _folder_card_hit_test(
+    card: QtWidgets.QWidget,
+    pos: QtCore.QPoint,
+    cover_canvas: QtWidgets.QWidget,
+    title_lbl: QtWidgets.QLabel | None = None,
+) -> bool:
+    """Returns True only when `pos` (in `card` coordinates) hits the folder silhouette or rendered title text."""
+    c_pos = cover_canvas.mapFrom(card, pos)
+    if cover_canvas.rect().contains(c_pos):
+        w = max(0, cover_canvas.width() - 2)
+        h = max(0, cover_canvas.height() - 2)
+        if w <= 0 or h <= 0:
+            return False
+        path, _body_top = _folder_silhouette_path(w, h, tab_h=12)
+        return path.contains(QtCore.QPointF(c_pos))
+
+    if title_lbl is not None and not title_lbl.isHidden():
+        t_pos = title_lbl.mapFrom(card, pos)
+        if title_lbl.rect().contains(t_pos):
+            txt = title_lbl.text()
+            if not txt:
+                return False
+            fm = QtGui.QFontMetrics(title_lbl.font())
+            text_w = min(title_lbl.width(), fm.horizontalAdvance(txt))
+            text_h = min(title_lbl.height(), fm.height())
+            pad_x, pad_y = 8, 4
+            x0 = max(0, (title_lbl.width() - text_w) // 2 - pad_x)
+            y0 = max(0, (title_lbl.height() - text_h) // 2 - pad_y)
+            pill_w = min(title_lbl.width() - x0, text_w + pad_x * 2)
+            pill_h = min(title_lbl.height() - y0, text_h + pad_y * 2)
+            return QtCore.QRect(x0, y0, pill_w, pill_h).contains(t_pos)
+
+    return False
+
+
 class _FolderCoverCanvas(QtWidgets.QWidget):
     """Paints a modern rounded folder silhouette with top-left tab and cover preview."""
 
@@ -376,7 +411,8 @@ class SkeletonFolderCard(QtWidgets.QFrame):
         self.card_width = card_width
         self.card_height = card_height
         self.setFixedSize(card_width, card_height)
-        self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setCursor(QtCore.Qt.CursorShape.ArrowCursor)
         self.setStyleSheet("SkeletonFolderCard { background: transparent; border: none; }")
         if accept_folder_drops:
             self.setAcceptDrops(True)
@@ -397,11 +433,13 @@ class SkeletonFolderCard(QtWidgets.QFrame):
             width=card_width,
             height=canvas_h,
         )
+        self.cover_canvas.setMouseTracking(True)
         layout.addWidget(self.cover_canvas)
 
         self.title_lbl = QtWidgets.QLabel(title, self)
         self.title_lbl.setObjectName("mediaTitle")
         self.title_lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.title_lbl.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.title_lbl.setVisible(show_title)
         layout.addWidget(self.title_lbl)
         if not show_title:
@@ -417,6 +455,8 @@ class SkeletonFolderCard(QtWidgets.QFrame):
         self.cover_canvas.set_canvas_size(w, cover_h)
         fm = QtGui.QFontMetrics(self.title_lbl.font())
         self.title_lbl.setText(fm.elidedText(self.title_text, QtCore.Qt.TextElideMode.ElideRight, max(40, w - 12)))
+        if self.layout() is not None:
+            self.layout().activate()
 
     def set_card_width(self, card_width: int) -> None:
         w = max(120, min(360, int(card_width)))
@@ -428,17 +468,46 @@ class SkeletonFolderCard(QtWidgets.QFrame):
         self.cover_canvas.set_canvas_size(w, canvas_h)
         fm = QtGui.QFontMetrics(self.title_lbl.font())
         self.title_lbl.setText(fm.elidedText(self.title_text, QtCore.Qt.TextElideMode.ElideRight, max(40, w - 12)))
+        if self.layout() is not None:
+            self.layout().activate()
+
+    def is_hit_at(self, pos: QtCore.QPoint) -> bool:
+        return _folder_card_hit_test(self, pos, self.cover_canvas, self.title_lbl)
+
+    def _set_hover_state(self, hovered: bool) -> None:
+        self.cover_canvas.set_hovered(hovered)
+        self.setCursor(
+            QtCore.Qt.CursorShape.PointingHandCursor
+            if hovered
+            else QtCore.Qt.CursorShape.ArrowCursor
+        )
 
     def enterEvent(self, event: QtGui.QEnterEvent) -> None:
-        self.cover_canvas.set_hovered(True)
+        self._set_hover_state(self.is_hit_at(event.position().toPoint()))
         super().enterEvent(event)
 
+    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
+        self._set_hover_state(self.is_hit_at(event.position().toPoint()))
+        super().mouseMoveEvent(event)
+
     def leaveEvent(self, event: QtCore.QEvent) -> None:
-        self.cover_canvas.set_hovered(False)
+        self._set_hover_state(False)
         super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
+        if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            if not self.is_hit_at(event.position().toPoint()):
+                event.ignore()
+                return
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:
         if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            if not self.is_hit_at(event.position().toPoint()):
+                event.ignore()
+                return
             self.clicked.emit()
             event.accept()
             return
@@ -506,7 +575,8 @@ class FolderCard(QtWidgets.QFrame):
         cover_h = int(round(self.card_width * (FOLDER_COVER_HEIGHT / FOLDER_CARD_WIDTH)))
         card_h = cover_h + (FOLDER_CARD_HEIGHT - FOLDER_COVER_HEIGHT)
         self.setFixedSize(self.card_width, card_h)
-        self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setCursor(QtCore.Qt.CursorShape.ArrowCursor)
         self.setStyleSheet("FolderCard { background: transparent; border: none; }")
         self._cover_worker: ThumbnailWorker | None = None
         self._alive = True
@@ -566,6 +636,7 @@ class FolderCard(QtWidgets.QFrame):
 
         cover_h = int(round(self.card_width * (FOLDER_COVER_HEIGHT / FOLDER_CARD_WIDTH)))
         self.cover_canvas = _FolderCoverCanvas(self, width=self.card_width, height=cover_h)
+        self.cover_canvas.setMouseTracking(True)
         stats = self.folder.get_stats()
         cache_key = (self.folder.path.resolve(), int(stats["total_files"]), int(stats["total_size"]))
         if self._cover_cache is not None and cache_key in self._cover_cache:
@@ -588,6 +659,7 @@ class FolderCard(QtWidgets.QFrame):
             self.sync_icon_badge = QtWidgets.QLabel(self.cover_canvas)
             self.sync_icon_badge.setFixedSize(24, 24)
             self.sync_icon_badge.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            self.sync_icon_badge.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self.sync_icon_badge.setPixmap(get_pixmap("refresh", color="#30D158", size=13))
             self.sync_icon_badge.setStyleSheet(
                 "background-color: rgba(20, 20, 22, 0.72);"
@@ -623,6 +695,7 @@ class FolderCard(QtWidgets.QFrame):
         self.title_lbl = QtWidgets.QLabel(self.folder.title, self)
         self.title_lbl.setObjectName("folderCardTitle")
         self.title_lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.title_lbl.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.title_lbl.setToolTip(f"{self.folder.title} ({format_file_count(stats['total_files'])} · {format_bytes(stats['total_size'])})")
         fm = QtGui.QFontMetrics(self.title_lbl.font())
         self.title_lbl.setText(fm.elidedText(self.folder.title, QtCore.Qt.TextElideMode.ElideRight, max(40, self.card_width - 12)))
@@ -639,6 +712,8 @@ class FolderCard(QtWidgets.QFrame):
         self.cover_canvas.set_canvas_size(w, cover_h)
         fm = QtGui.QFontMetrics(self.title_lbl.font())
         self.title_lbl.setText(fm.elidedText(self.folder.title, QtCore.Qt.TextElideMode.ElideRight, max(40, w - 12)))
+        if self.layout() is not None:
+            self.layout().activate()
 
     def refresh_stats_and_cover(self) -> None:
         """Refreshes only this FolderCard's stats, title, and cover in place without rebuilding the grid."""
@@ -667,20 +742,36 @@ class FolderCard(QtWidgets.QFrame):
     def set_selected(self, selected: bool) -> None:
         self.cover_canvas.set_selected(selected)
 
-    def enterEvent(self, event: QtGui.QEnterEvent) -> None:
-        self.cover_canvas.set_hovered(True)
+    def is_hit_at(self, pos: QtCore.QPoint) -> bool:
+        return _folder_card_hit_test(self, pos, self.cover_canvas, self.title_lbl)
+
+    def _set_hover_state(self, hovered: bool) -> None:
+        self.cover_canvas.set_hovered(hovered)
         if hasattr(self, "btn_settings"):
-            self.btn_settings.setVisible(True)
+            self.btn_settings.setVisible(hovered)
+        self.setCursor(
+            QtCore.Qt.CursorShape.PointingHandCursor
+            if hovered
+            else QtCore.Qt.CursorShape.ArrowCursor
+        )
+
+    def enterEvent(self, event: QtGui.QEnterEvent) -> None:
+        self._set_hover_state(self.is_hit_at(event.position().toPoint()))
         super().enterEvent(event)
 
+    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
+        self._set_hover_state(self.is_hit_at(event.position().toPoint()))
+        super().mouseMoveEvent(event)
+
     def leaveEvent(self, event: QtCore.QEvent) -> None:
-        self.cover_canvas.set_hovered(False)
-        if hasattr(self, "btn_settings"):
-            self.btn_settings.setVisible(False)
+        self._set_hover_state(False)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
         if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            if not self.is_hit_at(event.position().toPoint()):
+                event.ignore()
+                return
             mods = event.modifiers()
             is_ctrl = bool(mods & QtCore.Qt.KeyboardModifier.ControlModifier)
             is_shift = bool(mods & QtCore.Qt.KeyboardModifier.ShiftModifier)
@@ -691,6 +782,9 @@ class FolderCard(QtWidgets.QFrame):
 
     def mouseDoubleClickEvent(self, event: QtGui.QMouseEvent) -> None:
         if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            if not self.is_hit_at(event.position().toPoint()):
+                event.ignore()
+                return
             self.double_clicked.emit(self.folder)
             event.accept()
             return
@@ -709,6 +803,9 @@ class FolderCard(QtWidgets.QFrame):
         return 0
 
     def contextMenuEvent(self, event: QtGui.QContextMenuEvent) -> None:
+        if not self.is_hit_at(event.pos()):
+            event.ignore()
+            return
         multi_cnt = self._multi_selected_count()
         menu = create_styled_menu(self)
         open_act = menu.addAction(get_icon("folder"), "Abrir Galeria")
@@ -791,8 +888,9 @@ class RealSubfolderCard(QtWidgets.QFrame):
         self.card_width = max(140, min(240, int(card_width)))
         self.setObjectName("cardFrame")
         self.setFixedSize(self.card_width, self.height_for_width(self.card_width))
+        self.setMouseTracking(True)
         self.setStyleSheet("RealSubfolderCard { background: transparent; border: none; }")
-        self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.setCursor(QtCore.Qt.CursorShape.ArrowCursor)
         self.setAcceptDrops(True)
         self.is_selected = False
         self.setup_ui()
@@ -836,6 +934,7 @@ class RealSubfolderCard(QtWidgets.QFrame):
 
         canvas_h = int(self.card_width * 0.78)
         self.cover_canvas = _FolderCoverCanvas(self, width=self.card_width, height=canvas_h)
+        self.cover_canvas.setMouseTracking(True)
         if self.folder and self._cover_item:
             akey = self._cover_item.get("archive_key", "")
             rpath = self._cover_item.get("relative_path", "")
@@ -851,6 +950,7 @@ class RealSubfolderCard(QtWidgets.QFrame):
         self.name_lbl = QtWidgets.QLabel(self.subfolder_name, self)
         self.name_lbl.setObjectName("folderCardTitle")
         self.name_lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.name_lbl.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._update_title_and_tooltip()
         layout.addWidget(self.name_lbl)
 
@@ -859,6 +959,8 @@ class RealSubfolderCard(QtWidgets.QFrame):
         self.setFixedSize(self.card_width, self.height_for_width(self.card_width))
         self.cover_canvas.set_canvas_size(self.card_width, int(self.card_width * 0.78))
         self._update_title_and_tooltip()
+        if self.layout() is not None:
+            self.layout().activate()
 
     def update_live_item(self, item: dict) -> None:
         self._file_count += 1
@@ -889,20 +991,36 @@ class RealSubfolderCard(QtWidgets.QFrame):
         self.is_selected = selected
         self.cover_canvas.set_selected(selected)
 
-    def enterEvent(self, event: QtGui.QEnterEvent) -> None:
-        self.cover_canvas.set_hovered(True)
+    def is_hit_at(self, pos: QtCore.QPoint) -> bool:
+        return _folder_card_hit_test(self, pos, self.cover_canvas, self.name_lbl)
+
+    def _set_hover_state(self, hovered: bool) -> None:
+        self.cover_canvas.set_hovered(hovered)
         if hasattr(self, "btn_settings"):
-            self.btn_settings.setVisible(True)
+            self.btn_settings.setVisible(hovered)
+        self.setCursor(
+            QtCore.Qt.CursorShape.PointingHandCursor
+            if hovered
+            else QtCore.Qt.CursorShape.ArrowCursor
+        )
+
+    def enterEvent(self, event: QtGui.QEnterEvent) -> None:
+        self._set_hover_state(self.is_hit_at(event.position().toPoint()))
         super().enterEvent(event)
 
+    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
+        self._set_hover_state(self.is_hit_at(event.position().toPoint()))
+        super().mouseMoveEvent(event)
+
     def leaveEvent(self, event: QtCore.QEvent) -> None:
-        self.cover_canvas.set_hovered(False)
-        if hasattr(self, "btn_settings"):
-            self.btn_settings.setVisible(False)
+        self._set_hover_state(False)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
         if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            if not self.is_hit_at(event.position().toPoint()):
+                event.ignore()
+                return
             is_ctrl = bool(event.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier)
             is_shift = bool(event.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
             self.clicked.emit(self.subfolder_name, is_ctrl, is_shift)
@@ -912,12 +1030,18 @@ class RealSubfolderCard(QtWidgets.QFrame):
 
     def mouseDoubleClickEvent(self, event: QtGui.QMouseEvent) -> None:
         if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            if not self.is_hit_at(event.position().toPoint()):
+                event.ignore()
+                return
             self.double_clicked.emit(self.subfolder_name)
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
 
     def contextMenuEvent(self, event: QtGui.QContextMenuEvent) -> None:
+        if not self.is_hit_at(event.pos()):
+            event.ignore()
+            return
         self.context_menu_requested.emit(self.subfolder_name, event.globalPos())
         event.accept()
 
@@ -3938,22 +4062,24 @@ class FolderExplorerWidget(QtWidgets.QWidget):
     def _is_inside_any_card(self, pos: QtCore.QPoint) -> bool:
         w = self.grid_container.childAt(pos)
         while w is not None and w is not self.grid_container:
-            if isinstance(w, (MediaCard, RealSubfolderCard, FolderCard, SkeletonFolderCard)):
+            if isinstance(w, MediaCard):
                 return True
+            if isinstance(w, (RealSubfolderCard, FolderCard, SkeletonFolderCard)):
+                return w.is_hit_at(w.mapFrom(self.grid_container, pos))
             w = w.parentWidget()
         if self.add_folder_card and self.add_folder_card.isVisible() and self.add_folder_card.geometry().contains(pos):
-            return True
+            return self.add_folder_card.is_hit_at(self.add_folder_card.mapFrom(self.grid_container, pos))
         if self.add_subfolder_card and self.add_subfolder_card.isVisible() and self.add_subfolder_card.geometry().contains(pos):
-            return True
+            return self.add_subfolder_card.is_hit_at(self.add_subfolder_card.mapFrom(self.grid_container, pos))
         for fcard in self.folder_cards:
             if fcard.isVisible() and fcard.geometry().contains(pos):
-                return True
+                return fcard.is_hit_at(fcard.mapFrom(self.grid_container, pos))
         for card in self.media_cards.values():
             if card.isVisible() and card.geometry().contains(pos):
                 return True
         for scard in self.subfolder_cards.values():
             if scard.isVisible() and scard.geometry().contains(pos):
-                return True
+                return scard.is_hit_at(scard.mapFrom(self.grid_container, pos))
         return False
 
     def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:

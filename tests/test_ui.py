@@ -1614,7 +1614,7 @@ def test_folder_card_square_dimensions_and_empty_space_context_menus(qapp, tmp_p
     assert sub_skel.cover_canvas._icon_name == "download"
     assert sub_skel.cover_canvas._hint_text == "Nova Subpasta"
     assert sub_skel.title_lbl.isHidden() is True
-    assert sub_skel.cover_canvas.height() == int(sub_skel.card_width * 0.78)
+    assert sub_skel.cover_canvas.height() == int(sub_skel.card_width * 1.16)
     folder_menu = win.explorer._build_context_menu()
     folder_texts = [a.text() for a in folder_menu.actions() if not a.isSeparator()]
     assert "Nova Subpasta" in folder_texts

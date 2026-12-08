@@ -401,7 +401,7 @@ def test_exiting_folder_or_subfolder_deselects_media_and_selects_exited_folder(q
 
 
 def test_incremental_delete_container_swap_and_idle_opacity_effect(qapp, tmp_path):
-    from PySide6 import QtGui
+    from PySide6 import QtGui, QtTest
 
     root = tmp_path / "perf_lib"
     root.mkdir()
@@ -497,6 +497,30 @@ def test_incremental_delete_container_swap_and_idle_opacity_effect(qapp, tmp_pat
     worker.run()
     assert skipped_keys == ["offscreen_key"]
     assert ready_keys == []
+
+    # 6. FolderCard hitbox matches folder silhouette + title text only (ignores top-right notch & title side margins)
+    short_folder = create_gallery_folder(root, "Ab")
+    explorer.invalidate_library_cache()
+    explorer.show_folders([short_folder])
+    explorer.show()
+    qapp.processEvents()
+    fcard = explorer.folder_cards[0]
+
+    cover_center = fcard.cover_canvas.mapTo(fcard, fcard.cover_canvas.rect().center())
+    title_center = fcard.title_lbl.mapTo(fcard, fcard.title_lbl.rect().center())
+    top_right_notch = fcard.cover_canvas.mapTo(fcard, QtCore.QPoint(fcard.cover_canvas.width() - 6, 4))
+    title_side_empty = fcard.title_lbl.mapTo(fcard, QtCore.QPoint(fcard.title_lbl.width() - 4, fcard.title_lbl.height() // 2))
+
+    assert fcard.is_hit_at(cover_center) is True
+    assert fcard.is_hit_at(title_center) is True
+    assert fcard.is_hit_at(top_right_notch) is False
+    assert fcard.is_hit_at(title_side_empty) is False
+
+    # Clicking cover selects folder; clicking empty side margin next to title deselects it
+    QtTest.QTest.mouseClick(fcard, QtCore.Qt.MouseButton.LeftButton, pos=cover_center)
+    assert short_folder.path.resolve() in explorer.selected_folder_paths
+    QtTest.QTest.mouseClick(fcard, QtCore.Qt.MouseButton.LeftButton, pos=title_side_empty)
+    assert len(explorer.selected_folder_paths) == 0
 
     pool.waitForDone(2000)
     explorer.close()
