@@ -15,6 +15,14 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from gallery_grabber import __version__
 from gallery_grabber.core.config import AppConfig
 from gallery_grabber.core.folder import discover_folders
+from gallery_grabber.core.i18n import (
+    LANGUAGE_LABELS,
+    SUPPORTED_LANGUAGES,
+    normalize_language,
+    retranslate_all_widgets,
+    set_language,
+    tr,
+)
 from gallery_grabber.core.system_integration import is_autostart_enabled, set_autostart_enabled
 from gallery_grabber.core.thumbnails import cleanup_orphan_thumbnails
 from gallery_grabber.core.updater import (
@@ -123,7 +131,7 @@ class _PixivExchangeWorker(QtCore.QRunnable):
 def _set_status_label(label: QtWidgets.QLabel, object_name: str, text: str) -> None:
     label.setObjectName(object_name)
     label.setStyleSheet("")
-    label.setText(text)
+    label.setText(tr(text))
     style = label.style()
     if style:
         style.unpolish(label)
@@ -256,6 +264,7 @@ class SettingsDialog(QtWidgets.QDialog):
     """
     cookies_updated = QtCore.Signal()
     theme_changed = QtCore.Signal(str)
+    language_changed = QtCore.Signal(str)
 
     def __init__(self, config: AppConfig, parent=None, initial_tab: int = 0, folders: list | None = None):
         super().__init__(parent)
@@ -683,14 +692,14 @@ class SettingsDialog(QtWidgets.QDialog):
 
         layout.addWidget(folder_card)
 
-        # Card: Aparência / Tema
+        # Card: Aparência e Idioma
         theme_box = QtWidgets.QFrame(gen_container)
         theme_box.setObjectName("cardFrame")
         tl = QtWidgets.QVBoxLayout(theme_box)
         tl.setContentsMargins(14, 14, 14, 14)
         tl.setSpacing(10)
 
-        t_title = QtWidgets.QLabel("Aparência e Tema", theme_box)
+        t_title = QtWidgets.QLabel("Aparência e Idioma", theme_box)
         t_title.setObjectName("cardTitle")
         tl.addWidget(t_title)
 
@@ -714,6 +723,23 @@ class SettingsDialog(QtWidgets.QDialog):
         self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
         theme_row.addWidget(self.theme_combo, stretch=1)
         tl.addLayout(theme_row)
+
+        lang_row = QtWidgets.QHBoxLayout()
+        lbl_lang = QtWidgets.QLabel("Idioma:", theme_box)
+        lbl_lang.setObjectName("mutedLabel")
+        lang_row.addWidget(lbl_lang)
+
+        self.language_combo = QtWidgets.QComboBox(theme_box)
+        self.language_combo.setProperty("_i18n_skip_items", True)
+        self.language_combo.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        for code in SUPPORTED_LANGUAGES:
+            self.language_combo.addItem(get_icon("globe"), LANGUAGE_LABELS[code], code)
+        lang_idx = self.language_combo.findData(self.config.language)
+        if lang_idx >= 0:
+            self.language_combo.setCurrentIndex(lang_idx)
+        self.language_combo.currentIndexChanged.connect(self._on_language_combo_changed)
+        lang_row.addWidget(self.language_combo, stretch=1)
+        tl.addLayout(lang_row)
 
         layout.addWidget(theme_box)
 
@@ -1105,6 +1131,16 @@ class SettingsDialog(QtWidgets.QDialog):
         self.refresh_theme()
         self.theme_changed.emit(theme_key)
 
+    def _on_language_combo_changed(self) -> None:
+        lang = normalize_language(self.language_combo.currentData())
+        self.config.language = lang
+        set_language(lang)
+        retranslate_all_widgets()
+        self.load_current_cookies(fetch_remote_favicons=False)
+        self._on_default_path_changed(self.path_input.text())
+        self.refresh_theme()
+        self.language_changed.emit(lang)
+
     def refresh_theme(self) -> None:
         self.tabs.setTabIcon(0, get_icon("settings"))
         self.tabs.setTabIcon(1, get_icon("key"))
@@ -1122,6 +1158,9 @@ class SettingsDialog(QtWidgets.QDialog):
         self.btn_browse.setIcon(get_icon("folder"))
         self.theme_combo.setItemIcon(0, get_icon("moon"))
         self.theme_combo.setItemIcon(1, get_icon("sun"))
+        if hasattr(self, "language_combo"):
+            for i in range(self.language_combo.count()):
+                self.language_combo.setItemIcon(i, get_icon("globe"))
         for i in range(self.browser_combo.count()):
             if self.browser_combo.itemData(i) is not None:
                 self.browser_combo.setItemIcon(i, get_icon("globe"))
@@ -1354,19 +1393,19 @@ class SettingsDialog(QtWidgets.QDialog):
 
         cpath = self.config.cookies_file
         if not cpath or not cpath.is_file():
-            self.lbl_auth_source.setText("Nenhum arquivo de cookies importado.")
-            self.lbl_sites_summary.setText("0 sites detectados")
+            self.lbl_auth_source.setText(tr("Nenhum arquivo de cookies importado."))
+            self.lbl_sites_summary.setText(tr("0 sites detectados"))
             self.btn_clear_cookies.setEnabled(False)
             return
 
         self.btn_clear_cookies.setEnabled(True)
         src_label = self.config.get("cookies_source") or cpath.name
-        self.lbl_auth_source.setText(f"Fonte ativa: {src_label} ({cpath.name} — protegido localmente)")
+        self.lbl_auth_source.setText(tr(f"Fonte ativa: {src_label} ({cpath.name} — protegido localmente)"))
 
         try:
             cookies = parse_cookies_txt(cpath)
         except Exception as e:
-            self.lbl_sites_summary.setText(f"Erro ao ler cookies: {e}")
+            self.lbl_sites_summary.setText(tr(f"Erro ao ler cookies: {e}"))
             return
 
         sites = analyze_cookies(cookies)
@@ -1375,7 +1414,7 @@ class SettingsDialog(QtWidgets.QDialog):
         nologin_c = sum(1 for s in sites if s["status"] == "NO_LOGIN")
 
         self.lbl_sites_summary.setText(
-            f"{len(sites)} site(s) · {valid_c} válido(s) · {expired_c} expirado(s) · {nologin_c} sem login"
+            tr(f"{len(sites)} site(s) · {valid_c} válido(s) · {expired_c} expirado(s) · {nologin_c} sem login")
         )
 
         favicons_dir = self.config.favicons_dir

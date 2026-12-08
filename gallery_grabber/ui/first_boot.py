@@ -8,7 +8,16 @@ from pathlib import Path
 import os
 from PySide6 import QtCore, QtWidgets
 from gallery_grabber.core.folder import discover_folders
-from gallery_grabber.ui.icons import get_icon
+from gallery_grabber.core.i18n import (
+    LANGUAGE_LABELS,
+    SUPPORTED_LANGUAGES,
+    get_language,
+    normalize_language,
+    retranslate_widget_tree,
+    set_language,
+    tr,
+)
+from gallery_grabber.ui.icons import get_icon, get_pixmap
 from gallery_grabber.ui.dialog_chrome import setup_frameless_dialog_surface, run_non_modal_dialog
 
 
@@ -79,7 +88,7 @@ def detect_available_drives() -> list[tuple[str, Path]]:
 def _set_label_status(label: QtWidgets.QLabel, object_name: str, text: str) -> None:
     label.setObjectName(object_name)
     label.setStyleSheet("")
-    label.setText(text)
+    label.setText(tr(text))
     style = label.style()
     if style:
         style.unpolish(label)
@@ -88,6 +97,7 @@ def _set_label_status(label: QtWidgets.QLabel, object_name: str, text: str) -> N
 
 class FirstBootDialog(QtWidgets.QDialog):
     folder_selected = QtCore.Signal(str)
+    language_changed = QtCore.Signal(str)
 
     def __init__(self, parent=None, current_folder: Path | None = None):
         super().__init__(parent)
@@ -95,11 +105,16 @@ class FirstBootDialog(QtWidgets.QDialog):
         self.setMinimumSize(620, 440)
 
         self.selected_path: Path | None = current_folder
+        self.selected_language: str = get_language()
         self.available_drives = detect_available_drives()
+        self._drive_buttons: list[tuple[Path, QtWidgets.QPushButton]] = []
 
         self.setup_ui()
         if self.selected_path:
             self.path_input.setText(str(self.selected_path))
+        if self.selected_language != "pt_BR":
+            retranslate_widget_tree(self)
+            self._update_drive_button_labels()
 
     def setup_ui(self) -> None:
         self.dialog_header, surface_layout = setup_frameless_dialog_surface(self, "Pasta Padrão de Coleção")
@@ -109,6 +124,30 @@ class FirstBootDialog(QtWidgets.QDialog):
         layout.setContentsMargins(24, 18, 24, 22)
         layout.setSpacing(12)
         surface_layout.addWidget(content_widget, stretch=1)
+
+        # Language Selector Row
+        lang_row = QtWidgets.QHBoxLayout()
+        lang_row.setSpacing(8)
+        lang_icon = QtWidgets.QLabel(content_widget)
+        lang_icon.setPixmap(get_pixmap("globe", size=15))
+        lang_row.addWidget(lang_icon)
+
+        self.lbl_language = QtWidgets.QLabel("Idioma / Language:", content_widget)
+        self.lbl_language.setObjectName("sectionTitle")
+        lang_row.addWidget(self.lbl_language)
+
+        self.lang_combo = QtWidgets.QComboBox(content_widget)
+        self.lang_combo.setProperty("_i18n_skip_items", True)
+        self.lang_combo.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        for code in SUPPORTED_LANGUAGES:
+            self.lang_combo.addItem(LANGUAGE_LABELS[code], code)
+        lang_idx = self.lang_combo.findData(self.selected_language)
+        if lang_idx >= 0:
+            self.lang_combo.setCurrentIndex(lang_idx)
+        self.lang_combo.currentIndexChanged.connect(self._on_language_changed)
+        lang_row.addWidget(self.lang_combo)
+        lang_row.addStretch()
+        layout.addLayout(lang_row)
 
         desc = QtWidgets.QLabel(
             "Selecione onde suas galerias e mídias serão salvas. "
@@ -154,6 +193,7 @@ class FirstBootDialog(QtWidgets.QDialog):
                 btn.setStyleSheet("padding: 5px 10px; font-size: 12px; font-weight: 500; text-align: left;")
                 btn.clicked.connect(lambda checked=False, p=drive_path: self.set_drive_path(p))
                 chips_layout.addWidget(btn)
+                self._drive_buttons.append((drive_path, btn))
 
             chips_layout.addStretch()
             chips_scroll.setWidget(chips_container)
@@ -209,6 +249,27 @@ class FirstBootDialog(QtWidgets.QDialog):
         btn_layout.addWidget(self.confirm_btn)
 
         layout.addLayout(btn_layout)
+
+    def _update_drive_button_labels(self) -> None:
+        home_resolved = Path.home().resolve()
+        root_resolved = Path("/").resolve()
+        for drive_path, btn in getattr(self, "_drive_buttons", []):
+            if drive_path == home_resolved:
+                btn.setText(f"{tr('Pasta Pessoal')} ({drive_path})")
+            elif drive_path == root_resolved:
+                btn.setText(f"{tr('Raiz do Sistema')} ({drive_path})")
+
+    def _on_language_changed(self) -> None:
+        self.selected_language = normalize_language(self.lang_combo.currentData())
+        set_language(self.selected_language)
+        retranslate_widget_tree(self)
+        self._update_drive_button_labels()
+        if self.path_input.text().strip():
+            self.on_path_text_changed(self.path_input.text())
+        self.language_changed.emit(self.selected_language)
+
+    def get_selected_language(self) -> str:
+        return self.selected_language
 
     def set_drive_path(self, path: Path) -> None:
         self.path_input.setText(str(path))
@@ -280,7 +341,7 @@ class FirstBootDialog(QtWidgets.QDialog):
             start_dir = str(Path.home())
 
         # Create QFileDialog with sidebar bookmarks for all drives
-        dialog = QtWidgets.QFileDialog(self, "Selecione a Pasta de Galerias", start_dir)
+        dialog = QtWidgets.QFileDialog(self, tr("Selecione a Pasta de Galerias"), start_dir)
         dialog.setFileMode(QtWidgets.QFileDialog.FileMode.Directory)
         dialog.setOption(QtWidgets.QFileDialog.Option.ShowDirsOnly, True)
 

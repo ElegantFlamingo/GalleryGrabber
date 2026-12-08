@@ -21,6 +21,7 @@ DEFAULT_SETTINGS = {
     "start_with_system": False,
     "notify_on_new_media": True,
     "theme": "dark",
+    "language": "pt_BR",
     "view_mode": "real",  # 'real', 'type', 'extension', 'source'
     "window_width": 1280,
     "window_height": 820,
@@ -347,6 +348,19 @@ class AppConfig:
     @use_trash.setter
     def use_trash(self, enabled: bool) -> None:
         self.data["use_trash"] = bool(enabled)
+        self.save()
+
+    @property
+    def language(self) -> str:
+        from gallery_grabber.core.i18n import normalize_language
+
+        return normalize_language(self.data.get("language"))
+
+    @language.setter
+    def language(self, lang: str) -> None:
+        from gallery_grabber.core.i18n import normalize_language
+
+        self.data["language"] = normalize_language(lang)
         self.save()
 
     @property

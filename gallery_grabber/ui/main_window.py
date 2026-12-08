@@ -13,6 +13,13 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from gallery_grabber import __version__
 from gallery_grabber.core.config import AppConfig
+from gallery_grabber.core.i18n import (
+    install_qt_i18n,
+    retranslate_all_widgets,
+    retranslate_widget_tree,
+    set_language,
+    tr,
+)
 from gallery_grabber.core.folder import (
     GalleryFolder,
     discover_folders,
@@ -213,6 +220,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, config: AppConfig | None = None, parent=None):
         super().__init__(parent)
         self.config = config or AppConfig()
+        set_language(self.config.language)
+        qapp = QtWidgets.QApplication.instance()
+        if qapp is not None:
+            install_qt_i18n(qapp)
         self.thread_pool = create_thumbnail_thread_pool(self)
 
         self.setWindowTitle("GalleryGrabber")
@@ -253,6 +264,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._startup_update_worker: UpdateCheckWorker | None = None
 
         self.setup_ui()
+        if self.config.language != "pt_BR":
+            retranslate_widget_tree(self)
         self._sync_trash_setting()
         self._setup_system_tray()
 
@@ -897,6 +910,10 @@ class MainWindow(QtWidgets.QMainWindow):
                     fallback.mkdir(parents=True, exist_ok=True)
                     self.config.default_folder = fallback
 
+            chosen_lang = dialog.get_selected_language()
+            self.config.language = chosen_lang
+            self._on_language_changed(chosen_lang)
+
         self.load_galleries()
 
     def _on_search_toggled(self, active: bool) -> None:
@@ -1071,7 +1088,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if hasattr(self, "lbl_footer_engine"):
             self.lbl_footer_engine.setText(
-                f"● Atualização disponível ({info.latest_version}) — abra Configurações"
+                tr(f"● Atualização disponível ({info.latest_version}) — abra Configurações")
             )
             self.status_strip.setVisible(True)
         if self.config.notifications_enabled:
@@ -1432,8 +1449,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def update_library_counts_and_footer(self) -> None:
         total_folders = len(self.folders)
         autosync_count = sum(1 for f in self.folders if f.auto_sync_enabled)
-        self.btn_filter_all.setText(f"Todas  {total_folders}")
-        self.btn_filter_autosync.setText(f"Auto-Sync  {autosync_count}")
+        self.btn_filter_all.setText(tr(f"Todas  {total_folders}"))
+        self.btn_filter_autosync.setText(tr(f"Auto-Sync  {autosync_count}"))
 
         total_files = 0
         total_bytes = 0
@@ -1448,7 +1465,7 @@ class MainWindow(QtWidgets.QMainWindow):
         dirs_lbl = "1 diretório" if total_folders == 1 else f"{total_folders} diretórios"
         files_lbl = "1 arquivo" if total_files == 1 else f"{total_files} arquivos"
         self.lbl_footer_stats.setText(
-            f"{dirs_lbl} • {files_lbl} • {format_bytes(total_bytes)} ocupados"
+            tr(f"{dirs_lbl} • {files_lbl} • {format_bytes(total_bytes)} ocupados")
         )
 
         usage_target = self.config.default_folder or Path.home()
@@ -1456,7 +1473,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if not Path(usage_target).exists():
                 usage_target = Path.home()
             usage = shutil.disk_usage(usage_target)
-            self.lbl_free_space.setText(f"{format_bytes(usage.free)} livres")
+            self.lbl_free_space.setText(tr(f"{format_bytes(usage.free)} livres"))
         except Exception:
             self.lbl_free_space.setText("--")
 
@@ -2222,6 +2239,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     self.inspector.refresh_theme(),
                 )
             )
+        if hasattr(dialog, "language_changed"):
+            dialog.language_changed.connect(self._on_language_changed)
         dialog.exec()
         self._sync_trash_setting()
         self._refresh_theme_icon()
@@ -2229,6 +2248,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self.inspector.refresh_theme()
         if dialog.default_folder_changed:
             self.go_home()
+
+    def _on_language_changed(self, lang: str) -> None:
+        set_language(lang)
+        retranslate_all_widgets()
+        self.update_library_counts_and_footer()
+        if hasattr(self, "left_sidebar"):
+            self.left_sidebar._apply_queue_indicator()
+        if self.current_folder is not None:
+            self.inspector.set_folder(
+                self.current_folder,
+                preserve_media_preview=bool(self.explorer.selected_archive_keys),
+            )
+        else:
+            self.inspector.refresh_stats_only()
+        cur_view = self.workspace_stack.currentWidget() if hasattr(self, "workspace_stack") else None
+        if cur_view is getattr(self, "feed_view", None):
+            self.feed_view.refresh(self.folders)
+        elif cur_view is getattr(self, "favorites_view", None):
+            self.favorites_view.refresh(self.folders)
+        elif cur_view is getattr(self, "global_search_view", None):
+            self.global_search_view.refresh(self.folders)
+        elif cur_view is getattr(self, "queue_view", None):
+            self._refresh_queue_view()
+        self.explorer.update()
 
     # --- Auto-Sync & Download Engine handlers ---
     def _check_auto_sync_due(self) -> None:
@@ -2338,7 +2381,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def on_download_finished(self, success: bool, count: int) -> None:
         self.inspector.set_downloading_state(False)
-        self.lbl_footer_engine.setText("● gallery-dl integrado • Pronto")
+        self.lbl_footer_engine.setText(tr("● gallery-dl integrado • Pronto"))
         if self.current_folder:
             self.explorer.refresh(sync_disk=True)
             self.inspector.set_folder(

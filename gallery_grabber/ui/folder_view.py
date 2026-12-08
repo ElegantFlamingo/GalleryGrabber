@@ -11,6 +11,7 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from gallery_grabber.core.folder import GalleryFolder
+from gallery_grabber.core.i18n import tr
 from gallery_grabber.core.database import (
     ALL_SUPPORTED_EXTS,
     get_physical_subdirectories,
@@ -59,8 +60,8 @@ ICON_SIZE_PRESETS: dict[str, int] = {
 
 
 def format_file_count(count: int) -> str:
-    """Format a media count in PT-BR with singular/plural agreement."""
-    return "1 arquivo" if count == 1 else f"{count} arquivos"
+    """Format a media count in the active locale with singular/plural agreement."""
+    return tr("1 arquivo" if count == 1 else f"{count} arquivos")
 
 
 def _load_cover_pixmap_for_item(
@@ -382,7 +383,7 @@ class _SkeletonFolderCanvas(QtWidgets.QWidget):
             hint_font.setPointSize(8)
             painter.setFont(hint_font)
             hint_rect = QtCore.QRectF(body_rect.x() + 8, iy + pix.height() + 6, body_rect.width() - 16, 20)
-            caption = "Solte para vincular" if self._drag_over else self._hint_text
+            caption = tr("Solte para vincular" if self._drag_over else self._hint_text)
             painter.drawText(hint_rect, QtCore.Qt.AlignmentFlag.AlignHCenter | QtCore.Qt.AlignmentFlag.AlignTop, caption)
 
 

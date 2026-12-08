@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from PySide6 import QtCore, QtWidgets
+from gallery_grabber.core.i18n import tr
 from gallery_grabber.ui.icons import get_icon, get_pixmap
 from gallery_grabber.ui.theme import create_styled_menu, get_accent_color
 
@@ -236,8 +237,8 @@ class LibrarySidebarWidget(QtWidgets.QFrame):
             self.folder_delete_from_disk_requested.emit(folder)
 
     def set_counts(self, total_folders: int, autosync_count: int, free_space_text: str) -> None:
-        self.btn_all.setText(f"Biblioteca ({total_folders})" if total_folders else "Biblioteca")
-        self.btn_autosync.setText(f"Auto-Sync ({autosync_count})" if autosync_count else "Auto-Sync")
+        self.btn_all.setText(tr(f"Biblioteca ({total_folders})" if total_folders else "Biblioteca"))
+        self.btn_autosync.setText(tr(f"Auto-Sync ({autosync_count})" if autosync_count else "Auto-Sync"))
         self.lbl_space.setText(free_space_text or "--")
 
     def set_queue_active(self, active: bool, hint: str = "") -> None:
@@ -266,13 +267,13 @@ class LibrarySidebarWidget(QtWidgets.QFrame):
     def _apply_queue_indicator(self) -> None:
         if self._queue_active:
             color = "#30D158" if self._pulse_on else get_accent_color()
-            self.btn_queue.setText("Fila  ●")
+            self.btn_queue.setText(tr("Fila  ●"))
             self.btn_queue.setIcon(get_icon("activity", color=color, size=16))
-            self.btn_queue.setToolTip(self._queue_hint or "Atividade em andamento na fila")
+            self.btn_queue.setToolTip(tr(self._queue_hint or "Atividade em andamento na fila"))
         else:
-            self.btn_queue.setText("Fila")
+            self.btn_queue.setText(tr("Fila"))
             self.btn_queue.setIcon(get_icon("activity", size=16))
-            self.btn_queue.setToolTip("Ver fila e atividades")
+            self.btn_queue.setToolTip(tr("Ver fila e atividades"))
 
     def refresh_theme(self) -> None:
         self.btn_new_folder.setIcon(get_icon("folder_plus", color="#FFFFFF", size=16))

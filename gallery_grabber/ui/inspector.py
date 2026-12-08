@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets, QtMultimedia, QtMultimediaWidgets
 from gallery_grabber.core.database import normalize_tags
 from gallery_grabber.core.downloader import validate_url
 from gallery_grabber.core.folder import GalleryFolder
+from gallery_grabber.core.i18n import tr
 from gallery_grabber.core.gdl_bootstrap import (
     any_url_is_twitter_account,
     any_url_supports_chapter_organization,
@@ -853,7 +854,7 @@ class InspectorPanel(QtWidgets.QFrame):
 
     @staticmethod
     def _format_count_label(count: int) -> str:
-        return "1 arquivo" if count == 1 else f"{count} arquivos"
+        return tr("1 arquivo" if count == 1 else f"{count} arquivos")
 
     def refresh_stats_only(self) -> None:
         if not self.current_folder:
@@ -865,7 +866,7 @@ class InspectorPanel(QtWidgets.QFrame):
 
         is_subfolder_preview = (
             self.preview_widget._mode == "folder"
-            and self.preview_widget._folder_subtitle == "Subpasta"
+            and self.preview_widget._folder_subtitle in ("Subpasta", tr("Subpasta"))
         )
         if self.preview_widget._mode == "folder" and not is_subfolder_preview:
             self.preview_widget.show_folder(self.current_folder.title, summary)
@@ -877,9 +878,9 @@ class InspectorPanel(QtWidgets.QFrame):
         prev_folder = self.current_folder
         self.current_folder = folder
         if not folder:
-            self.preview_widget.show_folder("Biblioteca", "Selecione uma pasta ou mídia")
-            self.lbl_folder_title.setText("Nenhuma pasta selecionada")
-            self.lbl_totals.setText("0 arquivos · 0 B")
+            self.preview_widget.show_folder(tr("Biblioteca"), tr("Selecione uma pasta ou mídia"))
+            self.lbl_folder_title.setText(tr("Nenhuma pasta selecionada"))
+            self.lbl_totals.setText(tr("0 arquivos · 0 B"))
             self.lbl_created_at.setText("")
             self.clear_badges()
             self.sources_list.clear()
@@ -943,9 +944,9 @@ class InspectorPanel(QtWidgets.QFrame):
         if created_raw:
             try:
                 dt = datetime.fromisoformat(created_raw)
-                self.lbl_created_at.setText(f"Criada em: {dt.strftime('%d/%m/%Y %H:%M')}")
+                self.lbl_created_at.setText(tr(f"Criada em: {dt.strftime('%d/%m/%Y %H:%M')}"))
             except Exception:
-                self.lbl_created_at.setText(f"Criada em: {created_raw[:10]}")
+                self.lbl_created_at.setText(tr(f"Criada em: {created_raw[:10]}"))
         else:
             self.lbl_created_at.setText("")
 
@@ -1119,7 +1120,7 @@ class InspectorPanel(QtWidgets.QFrame):
             self.on_remove_url()
 
     def append_log(self, text: str) -> None:
-        clean = text.strip()
+        clean = tr(text.strip())
         if not clean:
             return
         now_str = datetime.now().strftime("%H:%M:%S")
@@ -1226,7 +1227,7 @@ class InspectorPanel(QtWidgets.QFrame):
     def preview_subfolder(self, name: str) -> None:
         self._previewed_item = None
         self.media_tags_card.setVisible(False)
-        self.preview_widget.show_folder(name, "Subpasta")
+        self.preview_widget.show_folder(name, tr("Subpasta"))
 
     def clear_media_preview(self) -> None:
         self._previewed_item = None
@@ -1236,7 +1237,7 @@ class InspectorPanel(QtWidgets.QFrame):
             summary = f"{self._format_count_label(stats['total_files'])} · {format_bytes(stats['total_size'])}"
             self.preview_widget.show_folder(self.current_folder.title, summary)
         else:
-            self.preview_widget.show_folder("Biblioteca", "Selecione uma pasta ou mídia")
+            self.preview_widget.show_folder(tr("Biblioteca"), tr("Selecione uma pasta ou mídia"))
 
     def refresh_theme(self) -> None:
         self.preview_widget.refresh_theme()
@@ -1260,9 +1261,9 @@ class InspectorPanel(QtWidgets.QFrame):
         if hasattr(self, "btn_sync_tags"):
             self.btn_sync_tags.setEnabled(not is_downloading)
         if is_downloading:
-            self.lbl_download_status.setText("Status: Baixando...")
+            self.lbl_download_status.setText(tr("Status: Baixando..."))
         else:
-            self.lbl_download_status.setText("Status: Ocioso")
+            self.lbl_download_status.setText(tr("Status: Ocioso"))
         self._update_download_status_style(is_downloading)
 
     def update_source_status(self, url: str, status: str) -> None:

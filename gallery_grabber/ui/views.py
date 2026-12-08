@@ -1612,15 +1612,19 @@ class QueueViewWidget(QtWidgets.QWidget):
         self.btn_clear_done.setEnabled(has_finished)
 
     def set_status(self, text: str, active: bool = False) -> None:
+        from gallery_grabber.core.i18n import tr
+
         self._is_active = active
-        self.lbl_status.setText(text)
+        self.lbl_status.setText(tr(text))
         self.lbl_status.setObjectName("statusWarning" if active else "statusSuccess")
         self.lbl_status.style().unpolish(self.lbl_status)
         self.lbl_status.style().polish(self.lbl_status)
         self.btn_stop.setVisible(active)
 
     def append_log(self, text: str) -> None:
-        clean = (text or "").strip()
+        from gallery_grabber.core.i18n import tr
+
+        clean = tr((text or "").strip())
         if not clean:
             return
         now_str = datetime.now().strftime("%H:%M:%S")

@@ -59,6 +59,7 @@ from PySide6 import QtWidgets, QtCore, QtGui
 from gallery_grabber.ui.theme import apply_theme
 from gallery_grabber.ui.main_window import MainWindow
 from gallery_grabber.core.config import AppConfig
+from gallery_grabber.core.i18n import install_qt_i18n, set_language
 
 
 def _configure_qt_environment() -> None:
@@ -92,6 +93,8 @@ def main() -> int:
     start_minimized = "--minimized" in sys.argv or "--background" in sys.argv
     app = QtWidgets.QApplication(sys.argv)
     config = AppConfig()
+    set_language(config.language)
+    install_qt_i18n(app)
     apply_theme(config.get("theme", "dark"))
 
     window = MainWindow(config=config)

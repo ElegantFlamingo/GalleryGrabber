@@ -122,8 +122,10 @@ def send_desktop_notification(
     Sends a non-blocking desktop notification via QSystemTrayIcon when visible,
     falling back to `notify-send` (shell=False) on Linux desktops.
     """
-    clean_title = str(title or "GalleryGrabber").strip()
-    clean_msg = str(message or "").strip()
+    from gallery_grabber.core.i18n import tr
+
+    clean_title = tr(str(title or "GalleryGrabber").strip())
+    clean_msg = tr(str(message or "").strip())
     if not clean_msg:
         return False
 
