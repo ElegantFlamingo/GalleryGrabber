@@ -722,9 +722,18 @@ class DuplicatesDialog(QtWidgets.QDialog):
 
         surface_layout.addWidget(footer)
 
-    def _on_scope_changed(self) -> None:
+    def _sync_scope_folders(self) -> None:
         chosen = self.combo_scope.currentData()
         self._folders = [chosen] if chosen is not None else list(self._all_folders)
+
+    def _on_scope_changed(self) -> None:
+        was_scanning = self._scanning
+        self._sync_scope_folders()
+        if was_scanning:
+            self._stop_worker_if_running()
+            self.start_scan()
+        elif self._scan_completed:
+            self.start_scan()
 
     def _on_mode_changed(self) -> None:
         self.combo_sensitivity.setEnabled(bool(self.combo_mode.currentData()))
@@ -765,7 +774,6 @@ class DuplicatesDialog(QtWidgets.QDialog):
 
     def _set_scan_controls_enabled(self, enabled: bool) -> None:
         self.btn_scan.setEnabled(enabled)
-        self.combo_scope.setEnabled(enabled)
         self.combo_mode.setEnabled(enabled)
         self.combo_sensitivity.setEnabled(enabled and bool(self.combo_mode.currentData()))
         self.combo_media_type.setEnabled(enabled)
@@ -793,7 +801,7 @@ class DuplicatesDialog(QtWidgets.QDialog):
         self._render_generation += 1
         self._pending_render_groups.clear()
         self._render_cursor = 0
-        self._on_scope_changed()
+        self._sync_scope_folders()
         self._scanning = True
         self._clear_groups_ui()
         self._set_scan_controls_enabled(False)
@@ -857,7 +865,7 @@ class DuplicatesDialog(QtWidgets.QDialog):
     def scan_now(self) -> list[dict]:
         """Synchronously scans the selected scope and renders results (also used by tests)."""
         self._stop_worker_if_running()
-        self._on_scope_changed()
+        self._sync_scope_folders()
         self._scanning = True
         mtype = self._current_media_type()
         try:

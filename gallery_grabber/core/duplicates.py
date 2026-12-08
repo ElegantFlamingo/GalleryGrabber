@@ -223,6 +223,12 @@ def find_duplicates(
             rows = [dict(r) for r in folder.db.get_items(status="PRESENT")]
         except Exception:
             continue
+        if not rows and Path(folder.path).is_dir() and hasattr(folder.db, "sync_disk_files"):
+            try:
+                folder.db.sync_disk_files(folder.path, cancel_check=cancel_check)
+                rows = [dict(r) for r in folder.db.get_items(status="PRESENT")]
+            except Exception:
+                pass
         for row_idx, row in enumerate(rows):
             if row_idx % 50 == 0 and callable(cancel_check) and cancel_check():
                 return []

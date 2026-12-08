@@ -555,3 +555,57 @@ def test_toggling_delete_checkboxes_moves_manter_badge_to_kept_card(qapp, tmp_pa
     assert badge1.isHidden() is True
 
     dlg.close()
+
+
+def test_scope_change_auto_rescans_and_syncs_unindexed_folder(qapp, tmp_path):
+    lib = tmp_path / "ScopeAutoRescanLib"
+    lib.mkdir()
+    empty_folder = create_gallery_folder(lib, "Vazia", [])
+    dup_folder = create_gallery_folder(lib, "RecemBaixada", [])
+
+    # Put duplicate files on disk WITHOUT calling sync_disk_files beforehand
+    p1 = dup_folder.path / "art_a.png"
+    p2 = dup_folder.path / "art_b.png"
+    _make_patterned_image(96, 96, tweak=0).save(str(p1), "PNG")
+    p2.write_bytes(p1.read_bytes())
+
+    dlg = DuplicatesDialog([empty_folder, dup_folder], target_folder=None)
+    # Wait for initial whole-library scan to start & confirm scope dropdown stays enabled
+    qapp.processEvents()
+    assert dlg.combo_scope.isEnabled() is True
+
+    deadline = time.monotonic() + 5.0
+    while (not dlg._scan_completed or dlg._scanning) and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.02)
+
+    assert dlg._scan_completed is True
+    assert len(dlg._groups) == 1
+
+    # Switch scope to empty_folder -> auto-rescans -> 0 groups
+    empty_idx = dlg.combo_scope.findData(empty_folder)
+    assert empty_idx > 0
+    dlg.combo_scope.setCurrentIndex(empty_idx)
+
+    deadline = time.monotonic() + 5.0
+    while (not dlg._scan_completed or dlg._scanning) and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.02)
+
+    assert dlg._folders == [empty_folder]
+    assert len(dlg._groups) == 0
+
+    # Switch scope to dup_folder without clicking "Escanear" -> auto-rescans & finds group
+    dup_idx = dlg.combo_scope.findData(dup_folder)
+    assert dup_idx > 0
+    dlg.combo_scope.setCurrentIndex(dup_idx)
+
+    deadline = time.monotonic() + 5.0
+    while (not dlg._scan_completed or dlg._scanning) and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.02)
+
+    assert dlg._folders == [dup_folder]
+    assert len(dlg._groups) == 1
+    assert {e["item"]["filename"] for e in dlg._groups[0]["items"]} == {"art_a.png", "art_b.png"}
+    dlg.close()
