@@ -1878,14 +1878,27 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         sub_row_height = RealSubfolderCard.height_for_width(self.card_width)
         return (sub_only_rows * sub_row_height) + (media_rows * card_height) + max(0, total_rows - 1) * spacing
 
-    def _compute_media_y_offset(self, cols: int) -> int:
+    def _sub_only_rows_offset(self, cols: int) -> tuple[int, int, int]:
         sub_count = len(self.subfolder_cards) + (1 if self.add_subfolder_card else 0)
         if sub_count <= 0 or cols <= 0:
-            return 0
-        sub_rows = (sub_count + cols - 1) // cols
+            return 0, 0, 0
+        sub_only_rows = sub_count // cols
         sub_row_h = RealSubfolderCard.height_for_width(self.card_width)
         spacing = self._grid_vertical_spacing()
-        return (sub_rows * sub_row_h) + (sub_rows * spacing)
+        sub_offset = sub_only_rows * (sub_row_h + spacing)
+        return sub_count, sub_only_rows, sub_offset
+
+    def _media_slot_geometry(self, media_idx: int, cols: int) -> tuple[int, int]:
+        h_sp = self._grid_horizontal_spacing()
+        v_sp = self._grid_vertical_spacing()
+        card_h = int(self.card_width * 1.16)
+        sub_count, sub_only_rows, sub_offset = self._sub_only_rows_offset(cols)
+        slot_idx = sub_count + media_idx
+        grid_row = slot_idx // cols
+        grid_col = slot_idx % cols
+        x = grid_col * (self.card_width + h_sp)
+        y = sub_offset + ((grid_row - sub_only_rows) * (card_h + v_sp))
+        return x, y
 
     def _compute_total_grid_height(self, cols: int | None = None) -> int:
         if not self.current_folder:
@@ -1893,15 +1906,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         cols = max(1, cols or self.get_columns_count())
         sub_count = len(self.subfolder_cards) + (1 if self.add_subfolder_card else 0)
         media_count = len(self.displayed_items)
-        spacing = self._grid_vertical_spacing()
-        sub_rows = (sub_count + cols - 1) // cols if sub_count > 0 else 0
-        sub_row_h = RealSubfolderCard.height_for_width(self.card_width)
-        if media_count <= 0:
-            return (sub_rows * sub_row_h + max(0, sub_rows - 1) * spacing) if sub_rows > 0 else 0
-        media_y_offset = (sub_rows * sub_row_h + sub_rows * spacing) if sub_rows > 0 else 0
-        media_rows = (media_count + cols - 1) // cols
-        card_h = int(self.card_width * 1.16)
-        return media_y_offset + (media_rows * card_h) + max(0, media_rows - 1) * spacing
+        return self._compute_rows_height(sub_count + media_count, sub_count, media_count > 0, cols)
 
     def _update_virtual_grid_height(self, cols: int | None = None) -> None:
         self._folder_container.setMinimumHeight(self._compute_total_grid_height(cols=cols))
@@ -2711,7 +2716,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         v_sp = self._grid_vertical_spacing()
         card_h = int(self.card_width * 1.16)
         row_h = max(1, card_h + v_sp)
-        media_y_offset = self._compute_media_y_offset(cols)
+        sub_count, sub_only_rows, sub_offset = self._sub_only_rows_offset(cols)
 
         vbar = self._folder_scroll.verticalScrollBar()
         scroll_y = vbar.value() if vbar is not None else 0
@@ -2721,10 +2726,10 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         vis_top = max(0, scroll_y - (row_h * 2))
         vis_bottom = scroll_y + viewport_h + (row_h * 3)
 
-        first_row = max(0, (vis_top - media_y_offset) // row_h)
-        last_row = max(first_row, (max(0, vis_bottom - media_y_offset)) // row_h)
-        vis_start = max(0, min(total, first_row * cols))
-        vis_end = min(total, (last_row + 1) * cols)
+        first_grid_row = max(sub_only_rows, sub_only_rows + ((vis_top - sub_offset) // row_h))
+        last_grid_row = max(first_grid_row, sub_only_rows + ((max(0, vis_bottom - sub_offset)) // row_h))
+        vis_start = max(0, (first_grid_row * cols) - sub_count)
+        vis_end = min(total, max(0, ((last_grid_row + 1) * cols) - sub_count))
 
         visible_range = range(vis_start, vis_end)
         self._visible_thumb_keys = {
@@ -2769,8 +2774,9 @@ class FolderExplorerWidget(QtWidgets.QWidget):
             for idx in visible_range:
                 it = self.displayed_items[idx]
                 akey = str(it.get("archive_key") or "")
-                x = (idx % cols) * (self.card_width + h_sp)
-                y = media_y_offset + (idx // cols) * row_h
+                slot_idx = sub_count + idx
+                x = (slot_idx % cols) * (self.card_width + h_sp)
+                y = sub_offset + (((slot_idx // cols) - sub_only_rows) * row_h)
 
                 existing = self._mounted_by_index.get(idx)
                 if existing is not None:
@@ -3434,11 +3440,8 @@ class FolderExplorerWidget(QtWidgets.QWidget):
             self.scroll.ensureWidgetVisible(self.subfolder_cards[sname], 20, 40)
         else:
             m_idx = target - sub_count
-            spacing = self._grid_vertical_spacing()
             card_h = int(self.card_width * 1.16)
-            row_h = max(1, card_h + spacing)
-            media_y_offset = self._compute_media_y_offset(cols)
-            card_y = media_y_offset + (m_idx // cols) * row_h
+            _x, card_y = self._media_slot_geometry(m_idx, cols)
             vbar = self._folder_scroll.verticalScrollBar()
             if vbar is not None:
                 vp_h = self._folder_scroll.viewport().height() or 600

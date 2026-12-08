@@ -425,6 +425,11 @@ def test_incremental_delete_container_swap_and_idle_opacity_effect(qapp, tmp_pat
     third_key = items[2]["archive_key"]
     fourth_key = items[3]["archive_key"]
 
+    # First media card flows inline next to Nova Subpasta on row 0 (not isolated on row 1)
+    assert explorer.add_subfolder_card is not None
+    assert explorer.media_cards[first_key].pos().y() == 0
+    assert explorer.media_cards[first_key].pos().x() > 0
+
     surviving_card = explorer.media_cards[second_key]
     dummy_pix = QtGui.QPixmap(32, 32)
     dummy_pix.fill(QtGui.QColor("#FF006E"))
