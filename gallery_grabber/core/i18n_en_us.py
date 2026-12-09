@@ -329,6 +329,10 @@ PT_TO_EN: dict[str, str] = {
     "Ex: ai generated, censored, comic + monochrome": "e.g., ai generated, censored, comic + monochrome",
     "Limpar filtro": "Clear filter",
     "Exibindo 1 mídia correspondente ao filtro de tags": "Showing 1 media item matching the tag filter",
+    "Marcar para não baixar novamente": "Mark as do not download again",
+    "Marque a opção abaixo para impedir que os arquivos excluídos sejam baixados novamente em futuras sincronizações.": (
+        "Check the option below to prevent deleted files from being downloaded again in future syncs."
+    ),
     "Filtro de Tags (Não Baixar)": "Tag Filter (Skip Download)",
     "Mídias que possuam qualquer uma destas tags (Danbooru, Pixiv, etc.) não serão baixadas:": (
         "Media containing any of these tags (Danbooru, Pixiv, etc.) will not be downloaded:"
@@ -1017,6 +1021,10 @@ PT_TO_EN_PATTERNS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] 
         re.compile(r"^Deseja excluir permanentemente (\d+) arquivo\(s\) duplicado\(s\) selecionado\(s\)\?$"),
         lambda m: f"Permanently delete {m.group(1)} selected duplicate file(s)?",
     ),
+    (
+        re.compile(r"^Deseja excluir (\d+) arquivo\(s\) duplicado\(s\) selecionado\(s\)\?$"),
+        lambda m: f"Delete {m.group(1)} selected duplicate file(s)?",
+    ),
 
     # MainWindow / FirstBoot / Settings / Selection / Duplicates dynamic
     (re.compile(r"^Encontrada\(s\) (\d+) galeria\(s\) existente\(s\) nesta pasta\. Elas serão importadas automaticamente!$"), lambda m: f"Found {m.group(1)} existing gallery folder(s) here. They will be imported automatically!"),
@@ -1150,6 +1158,7 @@ PT_TO_EN_PATTERNS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] 
     (re.compile(r"^Tags importadas para (\d+) arquivo\(s\)\.\.\.$"), lambda m: f"Imported tags for {m.group(1)} file(s)..."),
     (re.compile(r"^\[Early Abort\] Encontrados (\d+) itens já sincronizados consecutivos\. Interrompendo verificação antecipada para o link (.+)\.$"), lambda m: f"[Early Abort] Found {m.group(1)} consecutive already-synced items. Stopping early check for link {m.group(2)}."),
     (re.compile(r"^\[Tag filtrada\] (.+)$"), lambda m: f"[Filtered tag] {m.group(1)}"),
+    (re.compile(r"^\[Ignorado/Deletado\] (.+)$"), lambda m: f"[Ignored/Deleted] {m.group(1)}"),
     (re.compile(r"^(\d+) mídias já baixadas nesta pasta correspondem às regras atuais\.$"), lambda m: f"{m.group(1)} already-downloaded media items in this folder match the current rules."),
     (re.compile(r"^Exibindo (\d+) mídias correspondentes ao filtro de tags$"), lambda m: f"Showing {m.group(1)} media items matching the tag filter"),
     (re.compile(r"^Mover (\d+) mídia\(s\) já baixada\(s\) que correspondem ao filtro de tags para a lixeira\?$"), lambda m: f"Move {m.group(1)} already-downloaded media item(s) matching the tag filter to the trash?"),

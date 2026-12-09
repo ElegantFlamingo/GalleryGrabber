@@ -292,6 +292,10 @@ class GalleryDLDownloader(QtCore.QObject):
             q_env.insert("GG_REQUIRED_TAGS", json.dumps(required, ensure_ascii=False))
         else:
             q_env.remove("GG_REQUIRED_TAGS")
+        if not self.batch_file and getattr(self.current_folder, "db_path", None):
+            q_env.insert("GG_FOLDER_DB_PATH", str(self.current_folder.db_path))
+        else:
+            q_env.remove("GG_FOLDER_DB_PATH")
         self.process.setProcessEnvironment(q_env)
 
         # Build gallery-dl command line arguments (without shell, strictly argv list)

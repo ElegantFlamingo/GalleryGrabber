@@ -167,11 +167,11 @@ def safe_remove_path(path: Path, use_trash: bool = True) -> bool:
 
 
 def delete_media_items(
-    folder: GalleryFolder, items: list[dict], use_trash: bool = True
+    folder: GalleryFolder, items: list[dict], use_trash: bool = True, mark_ignored: bool = True
 ) -> None:
     """
     Removes files from disk (batching Windows Recycle Bin when enabled) and marks their
-    archive_keys in SQLite as IGNORED_OR_DELETED in a single transaction.
+    archive_keys in SQLite as IGNORED_OR_DELETED (or MISSING when mark_ignored=False).
     """
     existing_paths: list[Path] = []
     ignored_items: list[dict] = []
@@ -187,7 +187,7 @@ def delete_media_items(
         except Exception as e:
             print(f"[Delete] Erro ao apagar {file_path}: {e}")
 
-        if item.get("archive_key"):
+        if item.get("archive_key") or item.get("filename"):
             ignored_items.append(item)
 
     if existing_paths:
@@ -198,11 +198,15 @@ def delete_media_items(
                 safe_remove_path(p, use_trash=use_trash)
 
     if ignored_items:
-        if hasattr(folder.db, "mark_items_as_ignored"):
-            folder.db.mark_items_as_ignored(ignored_items)
-        else:
-            for it in ignored_items:
-                folder.db.mark_as_ignored_or_deleted(it["archive_key"])
+        if mark_ignored:
+            if hasattr(folder.db, "mark_items_as_ignored"):
+                folder.db.mark_items_as_ignored(ignored_items)
+            else:
+                for it in ignored_items:
+                    if it.get("archive_key"):
+                        folder.db.mark_as_ignored_or_deleted(it["archive_key"])
+        elif hasattr(folder.db, "mark_items_as_missing"):
+            folder.db.mark_items_as_missing(ignored_items)
 
 
 def delete_real_subfolder(

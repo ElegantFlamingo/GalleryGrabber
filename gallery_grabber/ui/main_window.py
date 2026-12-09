@@ -1332,6 +1332,7 @@ class MainWindow(QtWidgets.QMainWindow):
             )
             return
         dlg = DuplicatesDialog(self.folders, parent=self, target_folder=target_folder)
+        dlg._use_trash = bool(self.config.use_trash)
         dlg.duplicates_deleted.connect(lambda _cnt: self.load_galleries())
         dlg.exec()
 

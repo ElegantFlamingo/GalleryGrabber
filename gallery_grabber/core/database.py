@@ -362,6 +362,30 @@ class FolderDatabase:
                 (now, archive_key)
             )
 
+    def mark_items_as_missing(self, items: list[dict]) -> int:
+        """Marks matching items as MISSING so they are no longer PRESENT and can be re-downloaded later."""
+        now = datetime.now().isoformat()
+        count = 0
+        with self.get_connection() as conn:
+            for item in items:
+                fn = item.get("filename", "")
+                url = item.get("url", item.get("source_url", ""))
+                key = item.get("archive_key", "")
+                existing = None
+                if key:
+                    existing = conn.execute("SELECT id FROM media_items WHERE archive_key = ?", (key,)).fetchone()
+                if not existing and fn:
+                    existing = conn.execute("SELECT id FROM media_items WHERE filename = ?", (fn,)).fetchone()
+                if not existing and url:
+                    existing = conn.execute("SELECT id FROM media_items WHERE source_url = ?", (url,)).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE media_items SET status = 'MISSING', updated_at = ? WHERE id = ?",
+                        (now, existing["id"]),
+                    )
+                    count += 1
+        return count
+
     def mark_path_prefix_as_ignored_or_deleted(self, rel_prefix: str) -> int:
         clean_rel = rel_prefix.strip("/\\").replace("\\", "/")
         prefix = f"{clean_rel}/"

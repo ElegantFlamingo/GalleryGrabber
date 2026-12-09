@@ -619,3 +619,115 @@ def test_scope_change_auto_rescans_and_syncs_unindexed_folder(qapp, tmp_path):
     assert len(dlg._groups) == 1
     assert {e["item"]["filename"] for e in dlg._groups[0]["items"]} == {"art_a.png", "art_b.png"}
     dlg.close()
+
+
+def test_duplicate_deletion_mark_ignored_option_and_downloader_skip(qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import gallery_dl.job as gdl_job
+    from gallery_grabber.core.gdl_bootstrap import _patch_downloadjob
+
+    lib = tmp_path / "DupIgnoreLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "DupIgnore", ["https://example.org/artist"])
+
+    # Create two identical pairs: pair1 will be deleted with mark_ignored=True, pair2 with mark_ignored=False
+    p1 = folder.path / "danbooru_100_p1.png"
+    p1_dup = folder.path / "danbooru_101_p1_dup.png"
+    _make_patterned_image(96, 96, tweak=0).save(str(p1), "PNG")
+    p1_dup.write_bytes(p1.read_bytes())
+
+    p2 = folder.path / "danbooru_200_p2.png"
+    p2_dup = folder.path / "danbooru_201_p2_dup.png"
+    _make_patterned_image(96, 96, tweak=45).save(str(p2), "PNG")
+    p2_dup.write_bytes(p2.read_bytes())
+
+    folder.db.sync_disk_files(folder.path)
+
+    # 1. Dialog confirmation box includes "Marcar para não baixar novamente" checked by default
+    dlg = DuplicatesDialog([folder], target_folder=folder, use_trash=False)
+    dlg.scan_now()
+    assert len(dlg._groups) == 2
+
+    msg, chk_ignore = dlg._build_delete_confirm_box(2)
+    assert chk_ignore.isChecked() is True
+    assert "não baixar novamente" in chk_ignore.text().lower()
+    msg.close()
+
+    # Check only p1_dup and delete via _confirm_and_delete_checked (mark_ignored=True)
+    dlg.uncheck_all()
+    for chk, _f, it in dlg._checkboxes:
+        if it["filename"] == "danbooru_101_p1_dup.png":
+            chk.setChecked(True)
+
+    called_actions: list[bool] = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec", lambda self: QtWidgets.QMessageBox.StandardButton.Yes)
+    orig_del = dlg.delete_checked_duplicates
+    monkeypatch.setattr(
+        dlg,
+        "delete_checked_duplicates",
+        lambda mark_ignored=True: called_actions.append(mark_ignored) or orig_del(mark_ignored=mark_ignored),
+    )
+    removed1 = dlg._confirm_and_delete_checked()
+    assert removed1 == 1
+    assert called_actions == [True]
+    row1 = folder.db.get_item_by_filename("danbooru_101_p1_dup.png")
+    assert row1 is not None
+    assert row1["status"] == "IGNORED_OR_DELETED"
+    assert not p1_dup.exists()
+
+    # 2. Delete p2_dup with mark_ignored=False -> marked MISSING (eligible for redownload)
+    dlg.uncheck_all()
+    for chk, _f, it in dlg._checkboxes:
+        if it["filename"] == "danbooru_201_p2_dup.png":
+            chk.setChecked(True)
+    removed2 = orig_del(mark_ignored=False)
+    assert removed2 == 1
+    row2 = folder.db.get_item_by_filename("danbooru_201_p2_dup.png")
+    assert row2 is not None
+    assert row2["status"] == "MISSING"
+    assert not p2_dup.exists()
+    dlg.close()
+
+    # 3. Downloader DownloadJob patch skips IGNORED_OR_DELETED when GG_FOLDER_DB_PATH is set,
+    #    allows non-ignored/MISSING items, and allows explicit batch re-download when GG_FOLDER_DB_PATH is unset.
+    orig_handle = gdl_job.DownloadJob.handle_url
+    was_patched = getattr(gdl_job.DownloadJob, "_gg_tags_patched", False)
+    downloaded_calls: list[str] = []
+    skips: list[int] = []
+
+    class _DummyPathFmt:
+        def __init__(self):
+            self.filename = ""
+            self.path = ""
+
+        def set_filename(self, kwdict):
+            self.filename = str(kwdict.get("filename") or "")
+
+    try:
+        gdl_job.DownloadJob._gg_tags_patched = False
+
+        def _fake_orig(self, url, kwdict):
+            self.pathfmt.set_filename(kwdict)
+            downloaded_calls.append(self.pathfmt.filename)
+
+        gdl_job.DownloadJob.handle_url = _fake_orig
+        _patch_downloadjob()
+
+        monkeypatch.setenv("GG_FOLDER_DB_PATH", str(folder.db_path))
+        monkeypatch.delenv("GG_EXCLUDED_TAGS", raising=False)
+        monkeypatch.delenv("GG_REQUIRED_TAGS", raising=False)
+
+        job = SimpleNamespace(pathfmt=_DummyPathFmt(), handle_skip=lambda: skips.append(1))
+        gdl_job.DownloadJob.handle_url(job, "https://cdn.example/101", {"filename": "danbooru_101_p1_dup.png"})
+        gdl_job.DownloadJob.handle_url(job, "https://cdn.example/201", {"filename": "danbooru_201_p2_dup.png"})
+        assert downloaded_calls == ["danbooru_201_p2_dup.png"]
+        assert len(skips) == 1
+
+        # Explicit batch re-download (GG_FOLDER_DB_PATH unset) should allow re-downloading ignored item
+        monkeypatch.delenv("GG_FOLDER_DB_PATH", raising=False)
+        gdl_job.DownloadJob.handle_url(job, "https://cdn.example/101", {"filename": "danbooru_101_p1_dup.png"})
+        assert downloaded_calls == ["danbooru_201_p2_dup.png", "danbooru_101_p1_dup.png"]
+    finally:
+        gdl_job.DownloadJob.handle_url = orig_handle
+        gdl_job.DownloadJob._gg_tags_patched = was_patched
+    dlg.close()

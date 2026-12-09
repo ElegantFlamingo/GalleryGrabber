@@ -910,16 +910,25 @@ def _patch_twitter_transaction_id() -> None:
 
 
 def _patch_downloadjob() -> None:
-    """Patches gallery_dl.job.DownloadJob.handle_url to filter excluded/required tags and emit extracted site tags."""
+    """Patches gallery_dl.job.DownloadJob.handle_url to skip ignored items, filter tags, and emit extracted site tags."""
     import json
     import os
+    import re
+    import sqlite3
+    from pathlib import Path
     import gallery_dl.job as gdl_job
+    from gallery_grabber.core.security import sanitize_filename
     from gallery_grabber.core.tags import evaluate_tag_filters, extract_tags_from_metadata
 
     if getattr(gdl_job.DownloadJob, "_gg_tags_patched", False):
         return
 
     orig_handle_url = gdl_job.DownloadJob.handle_url
+    _ignored_cache: dict[str, object] = {
+        "key": None,
+        "filenames": set(),
+        "urls": set(),
+    }
 
     def _load_tag_env(var_name: str) -> list[str]:
         raw = os.environ.get(var_name, "").strip()
@@ -931,7 +940,98 @@ def _patch_downloadjob() -> None:
         except Exception:
             return []
 
+    def _load_ignored_lookup() -> tuple[set[str], set[str]]:
+        db_raw = os.environ.get("GG_FOLDER_DB_PATH", "").strip()
+        if not db_raw:
+            return set(), set()
+        db_path = Path(db_raw)
+        try:
+            st = db_path.stat()
+        except OSError:
+            return set(), set()
+        wal_path = Path(f"{db_path}-wal")
+        try:
+            wal_mtime = wal_path.stat().st_mtime_ns
+        except OSError:
+            wal_mtime = 0
+        cache_key = (str(db_path), st.st_mtime_ns, wal_mtime)
+        if _ignored_cache["key"] == cache_key:
+            return _ignored_cache["filenames"], _ignored_cache["urls"]  # type: ignore[return-value]
+
+        names: set[str] = set()
+        urls: set[str] = set()
+        try:
+            conn = sqlite3.connect(str(db_path), timeout=5.0)
+            try:
+                rows = conn.execute(
+                    "SELECT filename, source_url FROM media_items WHERE status = 'IGNORED_OR_DELETED'"
+                ).fetchall()
+            finally:
+                conn.close()
+            for fn, src_url in rows:
+                if fn:
+                    fn_str = str(fn).strip()
+                    if fn_str:
+                        fn_low = fn_str.lower()
+                        names.add(fn_low)
+                        names.add(re.sub(r"_+", "_", fn_low))
+                        names.add(sanitize_filename(fn_str).lower())
+                if src_url:
+                    u_str = str(src_url).strip()
+                    if u_str:
+                        urls.add(u_str)
+        except Exception:
+            return set(), set()
+
+        _ignored_cache["key"] = cache_key
+        _ignored_cache["filenames"] = names
+        _ignored_cache["urls"] = urls
+        return names, urls
+
+    def _candidate_filenames(name: str) -> set[str]:
+        clean = str(name or "").strip()
+        if not clean:
+            return set()
+        low = clean.lower()
+        cands = {
+            low,
+            re.sub(r"_+", "_", low),
+            sanitize_filename(clean).lower(),
+        }
+        if low.endswith(".zip"):
+            mp4_base = clean[:-4] + ".mp4"
+            mp4_low = mp4_base.lower()
+            cands.add(mp4_low)
+            cands.add(re.sub(r"_+", "_", mp4_low))
+            cands.add(sanitize_filename(mp4_base).lower())
+        return cands
+
     def patched_handle_url(self, url, kwdict):
+        ignored_filenames, ignored_urls = _load_ignored_lookup()
+        if ignored_filenames or ignored_urls:
+            clean_url = str(url or "").strip()
+            pathfmt = getattr(self, "pathfmt", None)
+            if pathfmt is not None and isinstance(kwdict, dict):
+                try:
+                    pathfmt.set_filename(kwdict)
+                except Exception:
+                    pass
+            cand_name = (
+                getattr(pathfmt, "filename", None)
+                or (kwdict.get("filename") if isinstance(kwdict, dict) else None)
+                or ""
+            )
+            url_hit = bool(clean_url and clean_url in ignored_urls)
+            name_hit = bool(cand_name and (_candidate_filenames(str(cand_name)) & ignored_filenames))
+            if url_hit or name_hit:
+                print(f"[Ignorado/Deletado] {cand_name or url}", flush=True)
+                if hasattr(self, "handle_skip"):
+                    try:
+                        self.handle_skip()
+                    except Exception:
+                        pass
+                return None
+
         excluded = _load_tag_env("GG_EXCLUDED_TAGS")
         required = _load_tag_env("GG_REQUIRED_TAGS")
         if (excluded or required) and isinstance(kwdict, dict):

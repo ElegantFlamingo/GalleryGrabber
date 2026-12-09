@@ -444,8 +444,9 @@ class DuplicatesDialog(QtWidgets.QDialog):
 
     duplicates_deleted = QtCore.Signal(int)
 
-    def __init__(self, folders: list, parent=None, target_folder=None):
+    def __init__(self, folders: list, parent=None, target_folder=None, use_trash: bool = True):
         super().__init__(parent)
+        self._use_trash = bool(use_trash)
         self._all_folders = list(folders)
         if target_folder is not None and all(
             getattr(f, "path", None) != getattr(target_folder, "path", None)
@@ -1273,22 +1274,38 @@ class DuplicatesDialog(QtWidgets.QDialog):
         self.btn_delete_selected.setText(f"Excluir Selecionadas ({selected})")
         self.btn_delete_selected.setEnabled(selected > 0)
 
+    def _build_delete_confirm_box(self, selected: int) -> tuple[QtWidgets.QMessageBox, QtWidgets.QCheckBox]:
+        msg = QtWidgets.QMessageBox(self)
+        msg.setIcon(QtWidgets.QMessageBox.Icon.Question)
+        msg.setWindowTitle("Confirmar Exclusão")
+        msg.setText(
+            f"Deseja excluir {selected} arquivo(s) duplicado(s) selecionado(s)?"
+            if self._use_trash
+            else f"Deseja excluir permanentemente {selected} arquivo(s) duplicado(s) selecionado(s)?"
+        )
+        msg.setInformativeText(
+            "Marque a opção abaixo para impedir que os arquivos excluídos sejam baixados novamente em futuras sincronizações."
+        )
+        chk_ignore = QtWidgets.QCheckBox("Marcar para não baixar novamente", msg)
+        chk_ignore.setChecked(True)
+        msg.setCheckBox(chk_ignore)
+        msg.setStandardButtons(
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No
+        )
+        msg.setDefaultButton(QtWidgets.QMessageBox.StandardButton.Yes)
+        return msg, chk_ignore
+
     def _confirm_and_delete_checked(self) -> int:
         selected = sum(1 for chk, _f, _it in self._checkboxes if chk.isChecked())
         if selected <= 0:
             return 0
-        ans = QtWidgets.QMessageBox.question(
-            self,
-            "Confirmar Exclusão",
-            f"Deseja excluir permanentemente {selected} arquivo(s) duplicado(s) selecionado(s)?",
-            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
-            QtWidgets.QMessageBox.StandardButton.Yes,
-        )
+        msg, chk_ignore = self._build_delete_confirm_box(selected)
+        ans = msg.exec()
         if ans != QtWidgets.QMessageBox.StandardButton.Yes:
             return 0
-        return self.delete_checked_duplicates()
+        return self.delete_checked_duplicates(mark_ignored=chk_ignore.isChecked())
 
-    def delete_checked_duplicates(self) -> int:
+    def delete_checked_duplicates(self, mark_ignored: bool = True) -> int:
         by_folder: dict[object, list[dict]] = {}
         for chk, folder, item in self._checkboxes:
             if chk.isChecked():
@@ -1299,7 +1316,12 @@ class DuplicatesDialog(QtWidgets.QDialog):
 
         removed = 0
         for folder, items in by_folder.items():
-            delete_media_items(folder, items)
+            delete_media_items(
+                folder,
+                items,
+                use_trash=self._use_trash,
+                mark_ignored=mark_ignored,
+            )
             removed += len(items)
 
         self.duplicates_deleted.emit(removed)
