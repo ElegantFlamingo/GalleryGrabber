@@ -1238,3 +1238,493 @@ def exchange_pixiv_oauth_code(code: str, code_verifier: str, timeout: float = 15
         raise RuntimeError(f"Resposta do Pixiv não retornou refresh_token: {err_detail}")
 
     return refresh_token
+
+
+OAUTH_API_PROVIDERS: tuple[dict, ...] = (
+    {
+        "id": "pixiv",
+        "name": "Pixiv",
+        "domain": "pixiv.net",
+        "auth_kind": "OAuth2 PKCE",
+        "description": "O Pixiv exige refresh-token OAuth no gallery-dl (cookies do navegador não bastam).",
+        "fields": (
+            {
+                "key": "refresh-token",
+                "label": "Refresh Token:",
+                "placeholder": "Ou cole o refresh-token manualmente...",
+                "secret": True,
+                "required": True,
+            },
+        ),
+    },
+    {
+        "id": "sankaku",
+        "name": "Sankaku Complex",
+        "domain": "sankakucomplex.com",
+        "auth_kind": "API Token Login",
+        "description": "Necessário para baixar posts restritos/NSFW no Sankaku (a API ignora cookies do navegador).",
+        "fields": (
+            {
+                "key": "username",
+                "label": "Usuário:",
+                "placeholder": "Seu usuário ou e-mail do Sankaku",
+                "secret": False,
+                "required": True,
+            },
+            {
+                "key": "password",
+                "label": "Senha:",
+                "placeholder": "Sua senha do Sankaku",
+                "secret": True,
+                "required": True,
+            },
+        ),
+    },
+    {
+        "id": "deviantart",
+        "name": "DeviantArt",
+        "domain": "deviantart.com",
+        "auth_kind": "OAuth2",
+        "description": "OAuth2 da API do DeviantArt para baixar em resolução original e evitar limites.",
+        "fields": (
+            {
+                "key": "client-id",
+                "label": "Client ID:",
+                "placeholder": "App Client ID",
+                "secret": False,
+                "required": True,
+            },
+            {
+                "key": "client-secret",
+                "label": "Client Secret:",
+                "placeholder": "App Client Secret",
+                "secret": True,
+                "required": True,
+            },
+            {
+                "key": "refresh-token",
+                "label": "Refresh Token:",
+                "placeholder": "Opcional (se obtido via OAuth)",
+                "secret": True,
+                "required": False,
+            },
+        ),
+    },
+    {
+        "id": "reddit",
+        "name": "Reddit",
+        "domain": "reddit.com",
+        "auth_kind": "OAuth2",
+        "description": "Token OAuth2 para acessar feeds/subreddits com autenticação da API do Reddit.",
+        "fields": (
+            {
+                "key": "client-id",
+                "label": "Client ID:",
+                "placeholder": "App Client ID (installed app)",
+                "secret": False,
+                "required": True,
+            },
+            {
+                "key": "refresh-token",
+                "label": "Refresh Token:",
+                "placeholder": "Refresh Token OAuth2 do Reddit",
+                "secret": True,
+                "required": True,
+            },
+        ),
+    },
+    {
+        "id": "tumblr",
+        "name": "Tumblr",
+        "domain": "tumblr.com",
+        "auth_kind": "OAuth1 / API Key",
+        "description": "Credenciais de aplicativo do Tumblr (API Key obrigatória; tokens OAuth1 opcionais).",
+        "fields": (
+            {
+                "key": "api-key",
+                "label": "API Key (Consumer Key):",
+                "placeholder": "Consumer Key do app Tumblr",
+                "secret": True,
+                "required": True,
+            },
+            {
+                "key": "api-secret",
+                "label": "API Secret:",
+                "placeholder": "Consumer Secret (opcional)",
+                "secret": True,
+                "required": False,
+            },
+            {
+                "key": "access-token",
+                "label": "Access Token:",
+                "placeholder": "OAuth1 Access Token (opcional)",
+                "secret": True,
+                "required": False,
+            },
+            {
+                "key": "access-token-secret",
+                "label": "Access Token Secret:",
+                "placeholder": "OAuth1 Token Secret (opcional)",
+                "secret": True,
+                "required": False,
+            },
+        ),
+    },
+    {
+        "id": "bluesky",
+        "name": "Bluesky",
+        "domain": "bsky.app",
+        "auth_kind": "App Password",
+        "description": "Usuário/handle e App Password para visualizar posts restritos no Bluesky.",
+        "fields": (
+            {
+                "key": "username",
+                "label": "Handle / E-mail:",
+                "placeholder": "usuario.bsky.social",
+                "secret": False,
+                "required": True,
+            },
+            {
+                "key": "password",
+                "label": "App Password:",
+                "placeholder": "xxxx-xxxx-xxxx-xxxx",
+                "secret": True,
+                "required": True,
+            },
+        ),
+    },
+    {
+        "id": "danbooru",
+        "name": "Danbooru",
+        "domain": "danbooru.donmai.us",
+        "auth_kind": "API Key",
+        "description": "Usuário e API Key do Danbooru para tags extras, favoritos e maior limite na API.",
+        "fields": (
+            {
+                "key": "username",
+                "label": "Usuário:",
+                "placeholder": "Seu nome de usuário no Danbooru",
+                "secret": False,
+                "required": True,
+            },
+            {
+                "key": "api-key",
+                "label": "API Key:",
+                "placeholder": "API Key gerada no perfil do Danbooru",
+                "secret": True,
+                "required": True,
+            },
+        ),
+    },
+    {
+        "id": "gelbooru",
+        "name": "Gelbooru",
+        "domain": "gelbooru.com",
+        "auth_kind": "API Key",
+        "description": "User ID e API Key do Gelbooru exigidos pela API para consultas autenticadas.",
+        "fields": (
+            {
+                "key": "user-id",
+                "label": "User ID:",
+                "placeholder": "ID numérico da conta Gelbooru",
+                "secret": False,
+                "required": True,
+            },
+            {
+                "key": "api-key",
+                "label": "API Key:",
+                "placeholder": "API Key da página My Account",
+                "secret": True,
+                "required": True,
+            },
+        ),
+    },
+    {
+        "id": "wallhaven",
+        "name": "Wallhaven",
+        "domain": "wallhaven.cc",
+        "auth_kind": "API Key",
+        "description": "API Key do Wallhaven necessária para baixar papéis de parede NSFW e coleções privadas.",
+        "fields": (
+            {
+                "key": "api-key",
+                "label": "API Key:",
+                "placeholder": "API Key das configurações da conta",
+                "secret": True,
+                "required": True,
+            },
+        ),
+    },
+)
+
+_OAUTH_PROVIDERS_BY_ID: dict[str, dict] = {spec["id"]: spec for spec in OAUTH_API_PROVIDERS}
+
+
+def get_oauth_provider_spec(provider_id: str) -> dict | None:
+    return _OAUTH_PROVIDERS_BY_ID.get(str(provider_id or "").strip().lower())
+
+
+def _safe_json_http_request(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+    timeout: float = 10.0,
+) -> tuple[int, dict | list | None, str]:
+    validate_remote_url_safety(url)
+    req = urllib.request.Request(url, data=body, method=method)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    opener = build_safe_opener()
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            code = int(getattr(resp, "status", 200) or 200)
+            raw = resp.read(65536).decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                parsed = None
+            return code, parsed, raw
+    except urllib.error.HTTPError as e:
+        raw_err = ""
+        try:
+            raw_err = e.read(16384).decode("utf-8", errors="replace")
+            parsed_err = json.loads(raw_err)
+        except Exception:
+            parsed_err = None
+        return int(e.code), parsed_err, raw_err
+
+
+def test_oauth_provider(
+    provider_id: str,
+    credentials: dict[str, str] | None,
+    timeout: float = 10.0,
+) -> tuple[bool, str]:
+    """
+    Validates OAuth/API credentials against the provider's live authentication/profile endpoint.
+    Enforces SSRF IP safety checks and never includes raw secret values in returned messages.
+    """
+    clean_id = str(provider_id or "").strip().lower()
+    spec = get_oauth_provider_spec(clean_id)
+    if spec is None:
+        return False, "Provedor OAuth não reconhecido."
+
+    creds = {
+        str(k).strip(): str(v or "").strip()
+        for k, v in (credentials or {}).items()
+        if str(k).strip()
+    }
+    missing = [
+        f["label"].rstrip(":")
+        for f in spec["fields"]
+        if f.get("required") and not creds.get(f["key"])
+    ]
+    if missing:
+        return False, f"Preencha os campos obrigatórios: {', '.join(missing)}."
+
+    try:
+        if clean_id == "pixiv":
+            from gallery_dl.extractor.pixiv import PixivAppAPI
+
+            payload = urllib.parse.urlencode(
+                {
+                    "client_id": PixivAppAPI.CLIENT_ID,
+                    "client_secret": PixivAppAPI.CLIENT_SECRET,
+                    "grant_type": "refresh_token",
+                    "refresh_token": creds["refresh-token"],
+                    "include_policy": "true",
+                }
+            ).encode("utf-8")
+            code, data, _raw = _safe_json_http_request(
+                PIXIV_TOKEN_URL,
+                method="POST",
+                headers={
+                    "User-Agent": PIXIV_OAUTH_USER_AGENT,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                body=payload,
+                timeout=timeout,
+            )
+            if 200 <= code < 300 and isinstance(data, dict) and (
+                data.get("access_token") or (data.get("response") or {}).get("access_token")
+            ):
+                return True, "Sessão Pixiv OAuth ativa e válida."
+            if code in (400, 401, 403):
+                return False, "Token OAuth do Pixiv inválido ou expirado. Gere um novo login."
+            return False, f"Erro HTTP {code} ao validar Pixiv OAuth."
+
+        if clean_id == "sankaku":
+            payload = json.dumps(
+                {"login": creds["username"], "password": creds["password"]}
+            ).encode("utf-8")
+            code, data, _raw = _safe_json_http_request(
+                "https://sankakuapi.com/auth/token",
+                method="POST",
+                headers={
+                    "User-Agent": DEFAULT_USER_AGENT,
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                },
+                body=payload,
+                timeout=timeout,
+            )
+            if (
+                200 <= code < 300
+                and isinstance(data, dict)
+                and data.get("success")
+                and data.get("access_token")
+            ):
+                return True, "Login Sankaku ativo e válido."
+            if code in (400, 401, 403) or (isinstance(data, dict) and data.get("success") is False):
+                return False, "Usuário ou senha do Sankaku inválidos."
+            return False, f"Erro HTTP {code} ao validar Sankaku."
+
+        if clean_id == "deviantart":
+            form: dict[str, str] = {
+                "client_id": creds["client-id"],
+                "client_secret": creds["client-secret"],
+            }
+            if creds.get("refresh-token"):
+                form["grant_type"] = "refresh_token"
+                form["refresh_token"] = creds["refresh-token"]
+            else:
+                form["grant_type"] = "client_credentials"
+            code, data, _raw = _safe_json_http_request(
+                "https://www.deviantart.com/oauth2/token",
+                method="POST",
+                headers={
+                    "User-Agent": DEFAULT_USER_AGENT,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                body=urllib.parse.urlencode(form).encode("utf-8"),
+                timeout=timeout,
+            )
+            if 200 <= code < 300 and isinstance(data, dict) and data.get("access_token"):
+                return True, "Credenciais DeviantArt OAuth ativas e válidas."
+            if code in (400, 401, 403):
+                return False, "Credenciais DeviantArt OAuth inválidas ou expiradas."
+            return False, f"Erro HTTP {code} ao validar DeviantArt OAuth."
+
+        if clean_id == "reddit":
+            basic = base64.b64encode(f"{creds['client-id']}:".encode("utf-8")).decode("ascii")
+            payload = urllib.parse.urlencode(
+                {"grant_type": "refresh_token", "refresh_token": creds["refresh-token"]}
+            ).encode("utf-8")
+            code, data, _raw = _safe_json_http_request(
+                "https://www.reddit.com/api/v1/access_token",
+                method="POST",
+                headers={
+                    "Authorization": f"Basic {basic}",
+                    "User-Agent": "GalleryGrabber/1.0",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                body=payload,
+                timeout=timeout,
+            )
+            if 200 <= code < 300 and isinstance(data, dict) and data.get("access_token"):
+                return True, "Sessão Reddit OAuth ativa e válida."
+            if code in (400, 401, 403):
+                return False, "Credenciais Reddit OAuth inválidas ou expiradas."
+            return False, f"Erro HTTP {code} ao validar Reddit OAuth."
+
+        if clean_id == "tumblr":
+            q = urllib.parse.urlencode({"api_key": creds["api-key"]})
+            code, data, _raw = _safe_json_http_request(
+                f"https://api.tumblr.com/v2/blog/staff.tumblr.com/info?{q}",
+                method="GET",
+                headers={"User-Agent": DEFAULT_USER_AGENT},
+                timeout=timeout,
+            )
+            if 200 <= code < 300 and isinstance(data, dict) and (data.get("meta") or {}).get("status") == 200:
+                return True, "API Key do Tumblr ativa e válida."
+            if code in (401, 403):
+                return False, "API Key do Tumblr inválida ou expirada."
+            return False, f"Erro HTTP {code} ao validar Tumblr."
+
+        if clean_id == "bluesky":
+            payload = json.dumps(
+                {"identifier": creds["username"], "password": creds["password"]}
+            ).encode("utf-8")
+            code, data, _raw = _safe_json_http_request(
+                "https://bsky.social/xrpc/com.atproto.server.createSession",
+                method="POST",
+                headers={
+                    "User-Agent": DEFAULT_USER_AGENT,
+                    "Content-Type": "application/json",
+                },
+                body=payload,
+                timeout=timeout,
+            )
+            if 200 <= code < 300 and isinstance(data, dict) and data.get("accessJwt"):
+                return True, "Sessão Bluesky ativa e válida."
+            if code in (400, 401, 403):
+                return False, "Handle ou App Password do Bluesky inválidos."
+            return False, f"Erro HTTP {code} ao validar Bluesky."
+
+        if clean_id == "danbooru":
+            basic = base64.b64encode(
+                f"{creds['username']}:{creds['api-key']}".encode("utf-8")
+            ).decode("ascii")
+            code, data, _raw = _safe_json_http_request(
+                "https://danbooru.donmai.us/profile.json",
+                method="GET",
+                headers={
+                    "Authorization": f"Basic {basic}",
+                    "User-Agent": "GalleryGrabber/1.0",
+                },
+                timeout=timeout,
+            )
+            if 200 <= code < 300 and isinstance(data, dict) and (data.get("id") or data.get("name")):
+                return True, "Credenciais Danbooru ativas e válidas."
+            if code in (401, 403):
+                return False, "Usuário ou API Key do Danbooru inválidos."
+            return False, f"Erro HTTP {code} ao validar Danbooru."
+
+        if clean_id == "gelbooru":
+            q = urllib.parse.urlencode(
+                {
+                    "page": "dapi",
+                    "s": "post",
+                    "q": "index",
+                    "json": "1",
+                    "limit": "1",
+                    "user_id": creds["user-id"],
+                    "api_key": creds["api-key"],
+                }
+            )
+            code, data, raw = _safe_json_http_request(
+                f"https://gelbooru.com/index.php?{q}",
+                method="GET",
+                headers={"User-Agent": DEFAULT_USER_AGENT},
+                timeout=timeout,
+            )
+            low_raw = (raw or "").lower()
+            if (
+                200 <= code < 300
+                and isinstance(data, (dict, list))
+                and "missing authentication" not in low_raw
+                and "invalid api" not in low_raw
+            ):
+                return True, "Credenciais Gelbooru ativas e válidas."
+            if code in (401, 403) or "missing authentication" in low_raw or "invalid" in low_raw:
+                return False, "User ID ou API Key do Gelbooru inválidos."
+            return False, f"Erro HTTP {code} ao validar Gelbooru."
+
+        if clean_id == "wallhaven":
+            q = urllib.parse.urlencode({"apikey": creds["api-key"]})
+            code, data, _raw = _safe_json_http_request(
+                f"https://wallhaven.cc/api/v1/settings?{q}",
+                method="GET",
+                headers={"User-Agent": DEFAULT_USER_AGENT},
+                timeout=timeout,
+            )
+            if 200 <= code < 300 and isinstance(data, dict) and isinstance(data.get("data"), dict):
+                return True, "API Key do Wallhaven ativa e válida."
+            if code in (401, 403):
+                return False, "API Key do Wallhaven inválida ou expirada."
+            return False, f"Erro HTTP {code} ao validar Wallhaven."
+    except Exception as e:
+        return False, f"Falha na conexão ao validar {spec['name']}: {e}"
+
+    return False, f"Não foi possível validar {spec['name']}."

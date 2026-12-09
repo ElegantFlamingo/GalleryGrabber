@@ -657,6 +657,94 @@ PT_TO_EN: dict[str, str] = {
     "Testar Sessão": "Test Session",
     "Testando...": "Testing...",
     "Verificando sessão com o servidor...": "Checking session with server...",
+    "OAuth & API": "OAuth & API",
+    "Credenciais OAuth & API": "OAuth & API Credentials",
+    "Configure credenciais OAuth, API Keys ou tokens para sites que não usam apenas cookies do navegador. Todos os segredos são salvos localmente com permissão 0600.": (
+        "Configure OAuth credentials, API keys, or tokens for sites that require more than browser cookies. "
+        "All secrets are saved locally with strict 0600 file permissions."
+    ),
+    "Validar Todos": "Validate All",
+    "Validar": "Validate",
+    "Validando...": "Validating...",
+    "Validando credenciais no servidor...": "Validating credentials with server...",
+    "Configurado": "Configured",
+    "Ativo": "Active",
+    "Inválido": "Invalid",
+    "Credenciais salvas com segurança (0600).": "Credentials saved securely (0600).",
+    "Credenciais removidas.": "Credentials removed.",
+    "Refresh Token:": "Refresh Token:",
+    "Usuário:": "Username:",
+    "Senha:": "Password:",
+    "Client ID:": "Client ID:",
+    "Client Secret:": "Client Secret:",
+    "API Key (Consumer Key):": "API Key (Consumer Key):",
+    "API Secret:": "API Secret:",
+    "Access Token:": "Access Token:",
+    "Access Token Secret:": "Access Token Secret:",
+    "Handle / E-mail:": "Handle / Email:",
+    "App Password:": "App Password:",
+    "API Key:": "API Key:",
+    "User ID:": "User ID:",
+    "Necessário para baixar posts restritos/NSFW no Sankaku (a API ignora cookies do navegador).": (
+        "Required to download restricted/NSFW posts on Sankaku (its API ignores browser cookies)."
+    ),
+    "Seu usuário ou e-mail do Sankaku": "Your Sankaku username or email",
+    "Sua senha do Sankaku": "Your Sankaku password",
+    "OAuth2 da API do DeviantArt para baixar em resolução original e evitar limites.": (
+        "DeviantArt API OAuth2 credentials for original-resolution downloads and higher limits."
+    ),
+    "App Client ID": "App Client ID",
+    "App Client Secret": "App Client Secret",
+    "Opcional (se obtido via OAuth)": "Optional (if obtained via OAuth)",
+    "Token OAuth2 para acessar feeds/subreddits com autenticação da API do Reddit.": (
+        "OAuth2 token to access feeds and subreddits via authenticated Reddit API requests."
+    ),
+    "App Client ID (installed app)": "App Client ID (installed app)",
+    "Refresh Token OAuth2 do Reddit": "Reddit OAuth2 Refresh Token",
+    "Credenciais de aplicativo do Tumblr (API Key obrigatória; tokens OAuth1 opcionais).": (
+        "Tumblr application credentials (API Key required; OAuth1 tokens optional)."
+    ),
+    "Consumer Key do app Tumblr": "Tumblr App Consumer Key",
+    "Consumer Secret (opcional)": "Consumer Secret (optional)",
+    "OAuth1 Access Token (opcional)": "OAuth1 Access Token (optional)",
+    "OAuth1 Token Secret (opcional)": "OAuth1 Token Secret (optional)",
+    "Usuário/handle e App Password para visualizar posts restritos no Bluesky.": (
+        "Username/handle and App Password to view restricted posts on Bluesky."
+    ),
+    "usuario.bsky.social": "user.bsky.social",
+    "Usuário e API Key do Danbooru para tags extras, favoritos e maior limite na API.": (
+        "Danbooru username and API key for full tags, favorites, and higher API rate limits."
+    ),
+    "Seu nome de usuário no Danbooru": "Your Danbooru username",
+    "API Key gerada no perfil do Danbooru": "API Key generated in your Danbooru profile",
+    "User ID e API Key do Gelbooru exigidos pela API para consultas autenticadas.": (
+        "Gelbooru User ID and API Key required by the API for authenticated requests."
+    ),
+    "ID numérico da conta Gelbooru": "Numeric Gelbooru account User ID",
+    "API Key da página My Account": "API Key from your My Account page",
+    "API Key do Wallhaven necessária para baixar papéis de parede NSFW e coleções privadas.": (
+        "Wallhaven API Key required to download NSFW wallpapers and private collections."
+    ),
+    "API Key das configurações da conta": "API Key from your account settings",
+    "Provedor OAuth não reconhecido.": "Unrecognized OAuth provider.",
+    "Sessão Pixiv OAuth ativa e válida.": "Pixiv OAuth session is active and valid.",
+    "Token OAuth do Pixiv inválido ou expirado. Gere um novo login.": "Pixiv OAuth token is invalid or expired. Generate a new login.",
+    "Login Sankaku ativo e válido.": "Sankaku login is active and valid.",
+    "Usuário ou senha do Sankaku inválidos.": "Invalid Sankaku username or password.",
+    "Credenciais DeviantArt OAuth ativas e válidas.": "DeviantArt OAuth credentials are active and valid.",
+    "Credenciais DeviantArt OAuth inválidas ou expiradas.": "DeviantArt OAuth credentials are invalid or expired.",
+    "Sessão Reddit OAuth ativa e válida.": "Reddit OAuth session is active and valid.",
+    "Credenciais Reddit OAuth inválidas ou expiradas.": "Reddit OAuth credentials are invalid or expired.",
+    "API Key do Tumblr ativa e válida.": "Tumblr API Key is active and valid.",
+    "API Key do Tumblr inválida ou expirada.": "Tumblr API Key is invalid or expired.",
+    "Sessão Bluesky ativa e válida.": "Bluesky session is active and valid.",
+    "Handle ou App Password do Bluesky inválidos.": "Invalid Bluesky handle or App Password.",
+    "Credenciais Danbooru ativas e válidas.": "Danbooru credentials are active and valid.",
+    "Usuário ou API Key do Danbooru inválidos.": "Invalid Danbooru username or API Key.",
+    "Credenciais Gelbooru ativas e válidas.": "Gelbooru credentials are active and valid.",
+    "User ID ou API Key do Gelbooru inválidos.": "Invalid Gelbooru User ID or API Key.",
+    "API Key do Wallhaven ativa e válida.": "Wallhaven API Key is active and valid.",
+    "API Key do Wallhaven inválida ou expirada.": "Wallhaven API Key is invalid or expired.",
 
     # --- Changelog Dialog ---
     "Melhorias de desempenho, estabilidade e correções.": "Performance improvements, stability enhancements, and bug fixes.",
@@ -956,6 +1044,10 @@ PT_TO_EN_PATTERNS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] 
     (re.compile(r"^Tags \((\d+)\)$"), lambda m: f"Tags ({m.group(1)})"),
 
     # Settings, Auth & Updates dynamic
+    (re.compile(r"^Preencha os campos obrigatórios: (.+)\.$"), lambda m: f"Fill in the required fields: {m.group(1)}."),
+    (re.compile(r"^Erro HTTP (\d+) ao validar (.+)\.$"), lambda m: f"HTTP error {m.group(1)} while validating {m.group(2)}."),
+    (re.compile(r"^Falha na conexão ao validar (.+): (.+)$"), lambda m: f"Connection failed while validating {m.group(1)}: {m.group(2)}"),
+    (re.compile(r"^Não foi possível validar (.+)\.$"), lambda m: f"Could not validate {m.group(1)}."),
     (re.compile(r"^(\d+) cookie\(s\)$"), lambda m: f"{m.group(1)} cookie(s)"),
     (re.compile(r"^Atualizações \(GitHub · v(.+)\)$"), lambda m: f"Updates (GitHub · v{m.group(1)})"),
     (re.compile(r"^Consultando GitHub \((.+)\)\.\.\.$"), lambda m: f"Checking GitHub ({m.group(1)})..."),

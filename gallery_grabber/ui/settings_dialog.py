@@ -34,15 +34,18 @@ from gallery_grabber.core.updater import (
     validate_github_repo,
 )
 from gallery_grabber.core.auth import (
+    OAUTH_API_PROVIDERS,
     analyze_cookies,
     detect_installed_browsers,
     exchange_pixiv_oauth_code,
     extract_cookies_from_browser,
     extract_pixiv_oauth_code,
     generate_pixiv_pkce_login,
+    get_oauth_provider_spec,
     get_or_create_site_favicon,
     import_cookies_txt_file,
     parse_cookies_txt,
+    test_oauth_provider,
     test_site_session,
 )
 from gallery_grabber.ui.first_boot import detect_available_drives
@@ -126,6 +129,27 @@ class _PixivExchangeWorker(QtCore.QRunnable):
                 self.signals.failed.emit(str(e))
             except RuntimeError:
                 pass
+
+
+class _OAuthTestSignals(QtCore.QObject):
+    finished = QtCore.Signal(bool, str)
+
+
+class _OAuthTestWorker(QtCore.QRunnable):
+    """Validates OAuth/API credentials against the remote provider off the UI thread."""
+
+    def __init__(self, provider_id: str, credentials: dict[str, str]):
+        super().__init__()
+        self.provider_id = provider_id
+        self.credentials = dict(credentials)
+        self.signals = _OAuthTestSignals()
+
+    def run(self) -> None:
+        ok, msg = test_oauth_provider(self.provider_id, self.credentials)
+        try:
+            self.signals.finished.emit(ok, msg)
+        except RuntimeError:
+            pass
 
 
 def _set_status_label(label: QtWidgets.QLabel, object_name: str, text: str) -> None:
@@ -333,6 +357,203 @@ class SiteAuthRowWidget(QtWidgets.QFrame):
         self._closing = True
 
 
+class OAuthProviderCard(QtWidgets.QFrame):
+    """Reusable OAuth/API credential card with 0600 save/clear and live validation."""
+
+    credentials_changed = QtCore.Signal()
+
+    def __init__(self, spec: dict, config: AppConfig, parent=None):
+        super().__init__(parent)
+        self.spec = spec
+        self.provider_id = str(spec["id"])
+        self.config = config
+        self.field_inputs: dict[str, QtWidgets.QLineEdit] = {}
+        self._workers: list[_OAuthTestWorker] = []
+        self._closing = False
+
+        self.setObjectName("cardFrame")
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(10)
+
+        hdr = QtWidgets.QHBoxLayout()
+        hdr.setSpacing(10)
+
+        icon_img = get_or_create_site_favicon(
+            spec["domain"], spec["name"], self.config.favicons_dir, fetch_remote=False
+        )
+        self.lbl_favicon = QtWidgets.QLabel(self)
+        self.lbl_favicon.setFixedSize(28, 28)
+        self.lbl_favicon.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        if not icon_img.isNull():
+            self.lbl_favicon.setPixmap(
+                QtGui.QPixmap.fromImage(icon_img).scaled(
+                    24,
+                    24,
+                    QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+                    QtCore.Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+        hdr.addWidget(self.lbl_favicon)
+
+        title_lbl = QtWidgets.QLabel(f"{spec['name']}  ({spec['domain']})", self)
+        title_lbl.setObjectName("cardTitle")
+        title_lbl.setWordWrap(True)
+        hdr.addWidget(title_lbl, stretch=1)
+
+        kind_lbl = QtWidgets.QLabel(spec["auth_kind"], self)
+        kind_lbl.setObjectName("badgeNoLogin")
+        hdr.addWidget(kind_lbl)
+
+        self.lbl_status = QtWidgets.QLabel(tr("Não configurado"), self)
+        self.lbl_status.setObjectName("badge")
+        hdr.addWidget(self.lbl_status)
+        root.addLayout(hdr)
+
+        desc_lbl = QtWidgets.QLabel(tr(spec["description"]), self)
+        desc_lbl.setObjectName("subMutedLabel")
+        desc_lbl.setWordWrap(True)
+        root.addWidget(desc_lbl)
+
+        for f in spec["fields"]:
+            row = QtWidgets.QHBoxLayout()
+            row.setSpacing(8)
+            lbl = QtWidgets.QLabel(tr(f["label"]), self)
+            lbl.setObjectName("mutedLabel")
+            lbl.setMinimumWidth(145)
+            row.addWidget(lbl)
+
+            edit = QtWidgets.QLineEdit(self)
+            edit.setMinimumHeight(30)
+            edit.setPlaceholderText(tr(f["placeholder"]))
+            if f.get("secret"):
+                edit.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
+            row.addWidget(edit, stretch=1)
+            self.field_inputs[f["key"]] = edit
+            root.addLayout(row)
+
+        self.lbl_feedback = QtWidgets.QLabel("", self)
+        self.lbl_feedback.setWordWrap(True)
+        self.lbl_feedback.setVisible(False)
+        root.addWidget(self.lbl_feedback)
+
+        btn_row = QtWidgets.QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        self.btn_save = QtWidgets.QPushButton(tr("Salvar"), self)
+        self.btn_save.setObjectName("primaryButton")
+        self.btn_save.setIcon(get_icon("key", color="#FFFFFF"))
+        self.btn_save.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_save.clicked.connect(self.save_credentials)
+        btn_row.addWidget(self.btn_save)
+
+        self.btn_validate = QtWidgets.QPushButton(tr("Validar"), self)
+        self.btn_validate.setIcon(get_icon("check_circle"))
+        self.btn_validate.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_validate.clicked.connect(self.validate_now)
+        btn_row.addWidget(self.btn_validate)
+
+        self.btn_clear = QtWidgets.QPushButton(tr("Limpar"), self)
+        self.btn_clear.setIcon(get_icon("trash"))
+        self.btn_clear.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_clear.clicked.connect(self.clear_credentials)
+        btn_row.addWidget(self.btn_clear)
+
+        btn_row.addStretch()
+        root.addLayout(btn_row)
+
+        self.sync_from_config()
+
+    def _collect_credentials(self) -> dict[str, str]:
+        return {k: inp.text().strip() for k, inp in self.field_inputs.items() if inp.text().strip()}
+
+    def has_credentials(self) -> bool:
+        return bool(self._collect_credentials() or self.config.get_oauth_credentials(self.provider_id))
+
+    def _set_status_badge(self, text: str, obj_name: str) -> None:
+        self.lbl_status.setText(tr(text))
+        self.lbl_status.setObjectName(obj_name)
+        style = self.lbl_status.style()
+        if style:
+            style.unpolish(self.lbl_status)
+            style.polish(self.lbl_status)
+
+    def sync_from_config(self) -> None:
+        creds = self.config.get_oauth_credentials(self.provider_id)
+        for key, edit in self.field_inputs.items():
+            edit.setText(creds.get(key, ""))
+        has_creds = bool(creds)
+        self.btn_clear.setEnabled(has_creds)
+        self._set_status_badge(
+            "Configurado" if has_creds else "Não configurado",
+            "badgeValid" if has_creds else "badge",
+        )
+
+    def save_credentials(self) -> None:
+        creds = self._collect_credentials()
+        self.config.set_oauth_credentials(self.provider_id, creds or None)
+        self.sync_from_config()
+        self.lbl_feedback.setVisible(True)
+        if creds:
+            _set_status_label(
+                self.lbl_feedback,
+                "statusSuccess",
+                "Credenciais salvas com segurança (0600).",
+            )
+        else:
+            _set_status_label(
+                self.lbl_feedback,
+                "mutedLabel",
+                "Credenciais removidas.",
+            )
+        self.credentials_changed.emit()
+
+    def clear_credentials(self) -> None:
+        self.config.set_oauth_credentials(self.provider_id, None)
+        for edit in self.field_inputs.values():
+            edit.clear()
+        self.sync_from_config()
+        self.lbl_feedback.setVisible(False)
+        self.credentials_changed.emit()
+
+    def validate_now(self) -> None:
+        creds = self._collect_credentials() or self.config.get_oauth_credentials(self.provider_id)
+        self.btn_validate.setEnabled(False)
+        self.btn_validate.setText(tr("Validando..."))
+        self.lbl_feedback.setVisible(True)
+        _set_status_label(self.lbl_feedback, "statusInfo", "Validando credenciais no servidor...")
+
+        worker = _OAuthTestWorker(self.provider_id, creds)
+        worker.signals.finished.connect(self._on_validation_finished)
+        self._workers.append(worker)
+        QtCore.QThreadPool.globalInstance().start(worker)
+
+    def _on_validation_finished(self, ok: bool, message: str) -> None:
+        if self._closing:
+            return
+        try:
+            self.btn_validate.setEnabled(True)
+            self.btn_validate.setText(tr("Validar"))
+            self.lbl_feedback.setVisible(True)
+            if ok:
+                self._set_status_badge("Ativo", "badgeValid")
+                _set_status_label(self.lbl_feedback, "statusSuccess", message)
+            else:
+                has_saved = bool(self.config.get_oauth_credentials(self.provider_id))
+                self._set_status_badge("Inválido" if has_saved else "Não configurado", "badgeExpired" if has_saved else "badge")
+                _set_status_label(self.lbl_feedback, "statusError", message)
+        except RuntimeError:
+            pass
+
+    def refresh_theme(self) -> None:
+        self.btn_save.setIcon(get_icon("key", color="#FFFFFF"))
+        self.btn_validate.setIcon(get_icon("check_circle"))
+        self.btn_clear.setIcon(get_icon("trash"))
+
+    def mark_closing(self) -> None:
+        self._closing = True
+
+
 class SettingsDialog(QtWidgets.QDialog):
     """
     Application Settings & Authentication Hub Dialog.
@@ -358,8 +579,10 @@ class SettingsDialog(QtWidgets.QDialog):
 
         self.detected_browsers: list[dict] = []
         self.site_rows: list[SiteAuthRowWidget] = []
+        self.oauth_cards: dict[str, OAuthProviderCard] = {}
         self._favicon_workers: list[_FaviconFetchWorker] = []
         self._pixiv_workers: list[_PixivExchangeWorker] = []
+        self._oauth_workers: list[_OAuthTestWorker] = []
         self._update_check_worker: UpdateCheckWorker | None = None
         self._update_apply_worker: UpdateInstallWorker | UpdateApplyWorker | None = None
         self._last_update_info = None
@@ -403,6 +626,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self.auth_tab = QtWidgets.QWidget(self)
         self._build_auth_tab()
         self.tabs.addTab(self.auth_tab, get_icon("key"), "Autenticação")
+
+        # --- Tab 3: OAuth & API ---
+        self.oauth_tab = QtWidgets.QWidget(self)
+        self._build_oauth_tab()
+        self.tabs.addTab(self.oauth_tab, get_icon("globe"), "OAuth & API")
 
         root_layout.addWidget(self.tabs, stretch=1)
 
@@ -549,17 +777,119 @@ class SettingsDialog(QtWidgets.QDialog):
 
         left_col.addWidget(card2)
 
-        # Option 3: Pixiv OAuth2 PKCE + manual refresh-token fallback
-        card3 = QtWidgets.QFrame(left_container)
+        self.lbl_auth_source = QtWidgets.QLabel("Nenhum cookie configurado.", left_container)
+        self.lbl_auth_source.setObjectName("mutedLabel")
+        self.lbl_auth_source.setWordWrap(True)
+        left_col.addWidget(self.lbl_auth_source)
+        left_col.addStretch()
+
+        self._auth_left_scroll.setWidget(left_container)
+        self._auth_columns.addWidget(self._auth_left_scroll, stretch=5)
+
+        # Right Column: Tall strip of Detected Compatible Sites
+        self._auth_right_container = QtWidgets.QWidget(self.auth_tab)
+        self._auth_right_container.setStyleSheet("background: transparent;")
+        right_col = QtWidgets.QVBoxLayout(self._auth_right_container)
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(6)
+
+        sites_label = QtWidgets.QLabel("Sites Compatíveis Detectados:", self._auth_right_container)
+        sites_label.setObjectName("sectionTitle")
+        right_col.addWidget(sites_label)
+
+        self.lbl_sites_summary = QtWidgets.QLabel("", self._auth_right_container)
+        self.lbl_sites_summary.setObjectName("mutedLabel")
+        self.lbl_sites_summary.setWordWrap(True)
+        right_col.addWidget(self.lbl_sites_summary)
+
+        self.sites_list = QtWidgets.QListWidget(self._auth_right_container)
+        self.sites_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
+        self.sites_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sites_list.setUniformItemSizes(False)
+        self.sites_list.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
+        self.sites_list.setStyleSheet("QListWidget::item { padding: 0px; margin: 0px; background: transparent; }")
+        self.sites_list.setSpacing(6)
+        self.sites_list.viewport().installEventFilter(self)
+        right_col.addWidget(self.sites_list, stretch=1)
+
+        self._auth_columns.addWidget(self._auth_right_container, stretch=6)
+        layout.addLayout(self._auth_columns, stretch=1)
+
+    def _build_oauth_tab(self) -> None:
+        outer = QtWidgets.QVBoxLayout(self.oauth_tab)
+        outer.setSpacing(10)
+
+        hdr_row = QtWidgets.QHBoxLayout()
+        hdr_row.setSpacing(10)
+
+        hdr_text = QtWidgets.QVBoxLayout()
+        hdr_text.setSpacing(2)
+        header = QtWidgets.QLabel("Credenciais OAuth & API", self.oauth_tab)
+        header.setObjectName("titleLabel")
+        hdr_text.addWidget(header)
+
+        desc = QtWidgets.QLabel(
+            "Configure credenciais OAuth, API Keys ou tokens para sites que não usam apenas cookies do navegador. "
+            "Todos os segredos são salvos localmente com permissão 0600.",
+            self.oauth_tab,
+        )
+        desc.setObjectName("subtitleLabel")
+        desc.setWordWrap(True)
+        hdr_text.addWidget(desc)
+        hdr_row.addLayout(hdr_text, stretch=1)
+
+        self.btn_validate_all_oauth = QtWidgets.QPushButton("Validar Todos", self.oauth_tab)
+        self.btn_validate_all_oauth.setIcon(get_icon("check_circle"))
+        self.btn_validate_all_oauth.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_validate_all_oauth.clicked.connect(self._on_validate_all_oauth_clicked)
+        hdr_row.addWidget(self.btn_validate_all_oauth)
+        outer.addLayout(hdr_row)
+
+        oauth_scroll = QtWidgets.QScrollArea(self.oauth_tab)
+        oauth_scroll.setWidgetResizable(True)
+        oauth_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        oauth_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        oauth_scroll.viewport().setAutoFillBackground(False)
+        oauth_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+        container = QtWidgets.QWidget(oauth_scroll)
+        container.setStyleSheet("background: transparent;")
+        cards_layout = QtWidgets.QVBoxLayout(container)
+        cards_layout.setContentsMargins(0, 0, 6, 8)
+        cards_layout.setSpacing(12)
+
+        # Card 1: Pixiv OAuth2 PKCE + manual refresh-token fallback + Live Validator
+        card3 = QtWidgets.QFrame(container)
         card3.setObjectName("cardFrame")
         c3_layout = QtWidgets.QVBoxLayout(card3)
         c3_layout.setContentsMargins(14, 14, 14, 14)
         c3_layout.setSpacing(10)
 
         c3_hdr = QtWidgets.QHBoxLayout()
+        c3_hdr.setSpacing(10)
+        pixiv_img = get_or_create_site_favicon("pixiv.net", "Pixiv", self.config.favicons_dir, fetch_remote=False)
+        pixiv_icon_lbl = QtWidgets.QLabel(card3)
+        pixiv_icon_lbl.setFixedSize(28, 28)
+        pixiv_icon_lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        if not pixiv_img.isNull():
+            pixiv_icon_lbl.setPixmap(
+                QtGui.QPixmap.fromImage(pixiv_img).scaled(
+                    24,
+                    24,
+                    QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+                    QtCore.Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+        c3_hdr.addWidget(pixiv_icon_lbl)
+
         c3_title = QtWidgets.QLabel("Pixiv — Refresh Token (OAuth)", card3)
         c3_title.setObjectName("cardTitle")
         c3_hdr.addWidget(c3_title, stretch=1)
+
+        pixiv_kind = QtWidgets.QLabel("OAuth2 PKCE", card3)
+        pixiv_kind.setObjectName("badgeNoLogin")
+        c3_hdr.addWidget(pixiv_kind)
+
         self.lbl_pixiv_status = QtWidgets.QLabel("Não configurado", card3)
         self.lbl_pixiv_status.setObjectName("badge")
         c3_hdr.addWidget(self.lbl_pixiv_status)
@@ -639,59 +969,41 @@ class SettingsDialog(QtWidgets.QDialog):
         c3_layout.addWidget(self.pixiv_token_input)
 
         c3_btns = QtWidgets.QHBoxLayout()
-        c3_btns.setSpacing(6)
+        c3_btns.setSpacing(8)
         self.btn_save_pixiv_token = QtWidgets.QPushButton("Salvar", card3)
         self.btn_save_pixiv_token.setIcon(get_icon("key"))
         self.btn_save_pixiv_token.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_save_pixiv_token.clicked.connect(self.save_pixiv_token)
         c3_btns.addWidget(self.btn_save_pixiv_token)
 
+        self.btn_validate_pixiv = QtWidgets.QPushButton("Validar", card3)
+        self.btn_validate_pixiv.setIcon(get_icon("check_circle"))
+        self.btn_validate_pixiv.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_validate_pixiv.clicked.connect(self.validate_pixiv_token)
+        c3_btns.addWidget(self.btn_validate_pixiv)
+
         self.btn_clear_pixiv_token = QtWidgets.QPushButton("Limpar", card3)
         self.btn_clear_pixiv_token.setIcon(get_icon("trash"))
         self.btn_clear_pixiv_token.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_clear_pixiv_token.clicked.connect(self.clear_pixiv_token)
         c3_btns.addWidget(self.btn_clear_pixiv_token)
+        c3_btns.addStretch()
         c3_layout.addLayout(c3_btns)
 
-        left_col.addWidget(card3)
+        cards_layout.addWidget(card3)
 
-        self.lbl_auth_source = QtWidgets.QLabel("Nenhum cookie configurado.", left_container)
-        self.lbl_auth_source.setObjectName("mutedLabel")
-        self.lbl_auth_source.setWordWrap(True)
-        left_col.addWidget(self.lbl_auth_source)
-        left_col.addStretch()
+        # Remaining OAuth / API Providers (Sankaku, DeviantArt, Reddit, Tumblr, Bluesky, Danbooru, Gelbooru, Wallhaven)
+        for spec in OAUTH_API_PROVIDERS:
+            if spec["id"] == "pixiv":
+                continue
+            card = OAuthProviderCard(spec, self.config, parent=container)
+            card.credentials_changed.connect(self.cookies_updated.emit)
+            self.oauth_cards[spec["id"]] = card
+            cards_layout.addWidget(card)
 
-        self._auth_left_scroll.setWidget(left_container)
-        self._auth_columns.addWidget(self._auth_left_scroll, stretch=5)
-
-        # Right Column: Tall strip of Detected Compatible Sites
-        self._auth_right_container = QtWidgets.QWidget(self.auth_tab)
-        self._auth_right_container.setStyleSheet("background: transparent;")
-        right_col = QtWidgets.QVBoxLayout(self._auth_right_container)
-        right_col.setContentsMargins(0, 0, 0, 0)
-        right_col.setSpacing(6)
-
-        sites_label = QtWidgets.QLabel("Sites Compatíveis Detectados:", self._auth_right_container)
-        sites_label.setObjectName("sectionTitle")
-        right_col.addWidget(sites_label)
-
-        self.lbl_sites_summary = QtWidgets.QLabel("", self._auth_right_container)
-        self.lbl_sites_summary.setObjectName("mutedLabel")
-        self.lbl_sites_summary.setWordWrap(True)
-        right_col.addWidget(self.lbl_sites_summary)
-
-        self.sites_list = QtWidgets.QListWidget(self._auth_right_container)
-        self.sites_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
-        self.sites_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.sites_list.setUniformItemSizes(False)
-        self.sites_list.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
-        self.sites_list.setStyleSheet("QListWidget::item { padding: 0px; margin: 0px; background: transparent; }")
-        self.sites_list.setSpacing(6)
-        self.sites_list.viewport().installEventFilter(self)
-        right_col.addWidget(self.sites_list, stretch=1)
-
-        self._auth_columns.addWidget(self._auth_right_container, stretch=6)
-        layout.addLayout(self._auth_columns, stretch=1)
+        cards_layout.addStretch()
+        oauth_scroll.setWidget(container)
+        outer.addWidget(oauth_scroll, stretch=1)
 
     def _build_general_tab(self) -> None:
         outer = QtWidgets.QVBoxLayout(self.general_tab)
@@ -1227,17 +1539,25 @@ class SettingsDialog(QtWidgets.QDialog):
     def refresh_theme(self) -> None:
         self.tabs.setTabIcon(0, get_icon("settings"))
         self.tabs.setTabIcon(1, get_icon("key"))
+        if self.tabs.count() > 2:
+            self.tabs.setTabIcon(2, get_icon("globe"))
         self.btn_refresh_browsers.setIcon(get_icon("refresh"))
         self.btn_import_cookies_txt.setIcon(get_icon("folder"))
         self.btn_clear_cookies.setIcon(get_icon("trash"))
+        if hasattr(self, "btn_validate_all_oauth"):
+            self.btn_validate_all_oauth.setIcon(get_icon("check_circle"))
         if hasattr(self, "btn_gen_pixiv_link"):
             self.btn_gen_pixiv_link.setIcon(get_icon("copy", color="#FFFFFF"))
         if hasattr(self, "btn_exchange_pixiv_code"):
             self.btn_exchange_pixiv_code.setIcon(get_icon("check_circle", color="#FFFFFF"))
         if hasattr(self, "btn_save_pixiv_token"):
             self.btn_save_pixiv_token.setIcon(get_icon("key"))
+        if hasattr(self, "btn_validate_pixiv"):
+            self.btn_validate_pixiv.setIcon(get_icon("check_circle"))
         if hasattr(self, "btn_clear_pixiv_token"):
             self.btn_clear_pixiv_token.setIcon(get_icon("trash"))
+        for card in self.oauth_cards.values():
+            card.refresh_theme()
         self.btn_browse.setIcon(get_icon("folder"))
         self.theme_combo.setItemIcon(0, get_icon("moon"))
         self.theme_combo.setItemIcon(1, get_icon("sun"))
@@ -1397,6 +1717,48 @@ class SettingsDialog(QtWidgets.QDialog):
         self.config.set_pixiv_refresh_token(None)
         self._sync_pixiv_token_ui()
         self.cookies_updated.emit()
+
+    def validate_pixiv_token(self) -> None:
+        token = self.pixiv_token_input.text().strip() or (self.config.pixiv_refresh_token or "")
+        self.btn_validate_pixiv.setEnabled(False)
+        self.btn_validate_pixiv.setText(tr("Validando..."))
+        self.lbl_pixiv_feedback.setVisible(True)
+        _set_status_label(self.lbl_pixiv_feedback, "statusInfo", "Validando credenciais no servidor...")
+
+        worker = _OAuthTestWorker("pixiv", {"refresh-token": token} if token else {})
+        worker.signals.finished.connect(self._on_pixiv_validation_finished)
+        self._oauth_workers.append(worker)
+        QtCore.QThreadPool.globalInstance().start(worker)
+
+    def _on_pixiv_validation_finished(self, ok: bool, message: str) -> None:
+        if self._closing:
+            return
+        try:
+            self.btn_validate_pixiv.setEnabled(True)
+            self.btn_validate_pixiv.setText(tr("Validar"))
+            self.lbl_pixiv_feedback.setVisible(True)
+            if ok:
+                self.lbl_pixiv_status.setText(tr("Ativo"))
+                self.lbl_pixiv_status.setObjectName("badgeValid")
+                _set_status_label(self.lbl_pixiv_feedback, "statusSuccess", message)
+            else:
+                has_token = bool(self.config.pixiv_refresh_token)
+                self.lbl_pixiv_status.setText(tr("Inválido" if has_token else "Não configurado"))
+                self.lbl_pixiv_status.setObjectName("badgeExpired" if has_token else "badge")
+                _set_status_label(self.lbl_pixiv_feedback, "statusError", message)
+            style = self.lbl_pixiv_status.style()
+            if style:
+                style.unpolish(self.lbl_pixiv_status)
+                style.polish(self.lbl_pixiv_status)
+        except RuntimeError:
+            pass
+
+    def _on_validate_all_oauth_clicked(self) -> None:
+        if self.pixiv_token_input.text().strip() or self.config.pixiv_refresh_token:
+            self.validate_pixiv_token()
+        for card in self.oauth_cards.values():
+            if card.has_credentials():
+                card.validate_now()
 
     def generate_pixiv_login_link(self) -> str:
         url, verifier = generate_pixiv_pkce_login()
@@ -1667,6 +2029,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self._closing = True
         for r in self.site_rows:
             r.mark_closing()
+        for card in self.oauth_cards.values():
+            card.mark_closing()
         for w in (self._update_check_worker, self._update_apply_worker):
             if w is not None and w.isRunning():
                 if hasattr(w, "request_cancel"):

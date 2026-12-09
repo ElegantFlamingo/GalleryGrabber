@@ -152,41 +152,84 @@ class AppConfig:
     def managed_pixiv_auth_path(self) -> Path:
         return self.config_file.parent / "pixiv_auth.json"
 
-    @property
-    def pixiv_refresh_token(self) -> str | None:
+    def _load_oauth_store(self) -> dict[str, dict[str, str]]:
         auth_path = self.managed_pixiv_auth_path
         if not auth_path.is_file():
-            return None
+            return {}
         try:
             payload = json.loads(auth_path.read_text(encoding="utf-8"))
-            token = (
-                payload.get("extractor", {})
-                .get("pixiv", {})
-                .get("refresh-token", "")
-            )
-            clean = str(token or "").strip()
-            return clean or None
+            extractor = payload.get("extractor") if isinstance(payload, dict) else None
+            if not isinstance(extractor, dict):
+                return {}
+            out: dict[str, dict[str, str]] = {}
+            for prov, cfg in extractor.items():
+                if not isinstance(prov, str) or not isinstance(cfg, dict):
+                    continue
+                cleaned_cfg = {
+                    str(k).strip(): str(v).strip()
+                    for k, v in cfg.items()
+                    if str(k).strip() and str(v or "").strip()
+                }
+                if cleaned_cfg:
+                    out[prov.strip().lower()] = cleaned_cfg
+            return out
         except Exception:
-            return None
+            return {}
 
-    @property
-    def pixiv_auth_file(self) -> Path | None:
-        if self.pixiv_refresh_token:
-            return self.managed_pixiv_auth_path
-        return None
+    def get_oauth_credentials(self, provider: str) -> dict[str, str]:
+        clean_prov = str(provider or "").strip().lower()
+        if not clean_prov:
+            return {}
+        return dict(self._load_oauth_store().get(clean_prov) or {})
 
-    def set_pixiv_refresh_token(self, token: str | None) -> None:
+    def set_oauth_credentials(self, provider: str, credentials: dict[str, str] | None) -> None:
+        clean_prov = str(provider or "").strip().lower()
+        if not clean_prov:
+            return
+        store = self._load_oauth_store()
+        cleaned: dict[str, str] = {}
+        if isinstance(credentials, dict):
+            cleaned = {
+                str(k).strip(): str(v).strip()
+                for k, v in credentials.items()
+                if str(k).strip() and str(v or "").strip()
+            }
+        if cleaned:
+            store[clean_prov] = cleaned
+        else:
+            store.pop(clean_prov, None)
+
         auth_path = self.managed_pixiv_auth_path
-        clean = (token or "").strip()
-        if not clean:
+        if not store:
             try:
                 auth_path.unlink(missing_ok=True)
             except OSError:
                 pass
             return
 
-        payload = {"extractor": {"pixiv": {"refresh-token": clean}}}
-        _write_private_json_atomic(auth_path, payload)
+        _write_private_json_atomic(auth_path, {"extractor": store})
+
+    def list_configured_oauth_providers(self) -> list[str]:
+        return list(self._load_oauth_store().keys())
+
+    @property
+    def pixiv_refresh_token(self) -> str | None:
+        clean = str(self.get_oauth_credentials("pixiv").get("refresh-token") or "").strip()
+        return clean or None
+
+    @property
+    def pixiv_auth_file(self) -> Path | None:
+        if self._load_oauth_store():
+            return self.managed_pixiv_auth_path
+        return None
+
+    @property
+    def oauth_auth_file(self) -> Path | None:
+        return self.pixiv_auth_file
+
+    def set_pixiv_refresh_token(self, token: str | None) -> None:
+        clean = (token or "").strip()
+        self.set_oauth_credentials("pixiv", {"refresh-token": clean} if clean else None)
 
     @property
     def cookies_file(self) -> Path | None:

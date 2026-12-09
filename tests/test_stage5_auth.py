@@ -666,3 +666,95 @@ def test_flatpak_roots_multiprofile_merge_and_last_browser_ui(qapp, tmp_path):
         dlg2 = SettingsDialog(cfg, initial_tab=1)
         assert dlg2.profile_combo.currentData()["db_path"] == db_native
         dlg2.close()
+
+
+def test_oauth_api_tab_multi_provider_0600_and_live_validation(qapp, tmp_path, monkeypatch):
+    import json
+    from gallery_grabber.core.auth import OAUTH_API_PROVIDERS, test_oauth_provider
+    from gallery_grabber.core.config import AppConfig
+    from gallery_grabber.ui.settings_dialog import SettingsDialog
+
+    cfg = AppConfig(tmp_path / "oauth_cfg" / "settings.json")
+    default_dir = tmp_path / "GaleriasOAuth"
+    default_dir.mkdir(parents=True, exist_ok=True)
+    cfg.default_folder = default_dir
+
+    # 1. Multi-provider storage persists securely in 0600 JSON without overwriting sibling providers
+    cfg.set_pixiv_refresh_token("pixiv_rt_111")
+    cfg.set_oauth_credentials("sankaku", {"username": "sk_user", "password": "sk_secret_pw"})
+    cfg.set_oauth_credentials("wallhaven", {"api-key": "wh_key_777"})
+
+    assert cfg.pixiv_refresh_token == "pixiv_rt_111"
+    assert cfg.get_oauth_credentials("sankaku") == {"username": "sk_user", "password": "sk_secret_pw"}
+    assert cfg.get_oauth_credentials("wallhaven") == {"api-key": "wh_key_777"}
+    assert set(cfg.list_configured_oauth_providers()) == {"pixiv", "sankaku", "wallhaven"}
+    assert cfg.oauth_auth_file == cfg.managed_pixiv_auth_path
+    assert stat.S_IMODE(cfg.managed_pixiv_auth_path.stat().st_mode) == 0o600
+
+    # Clearing one provider keeps the others intact
+    cfg.set_pixiv_refresh_token(None)
+    assert cfg.pixiv_refresh_token is None
+    assert cfg.pixiv_auth_file == cfg.managed_pixiv_auth_path
+    assert cfg.get_oauth_credentials("sankaku") == {"username": "sk_user", "password": "sk_secret_pw"}
+
+    # 2. Missing required fields fail immediately without outbound network calls
+    ok_missing, msg_missing = test_oauth_provider("sankaku", {"username": "only_user"})
+    assert ok_missing is False
+    assert "Senha" in msg_missing
+
+    # 3. Live provider validators handle valid & invalid responses cleanly (mocked HTTP)
+    def _fake_http(url, *, method="GET", headers=None, body=None, timeout=10.0):
+        if "sankakuapi.com" in url:
+            data = json.loads((body or b"{}").decode("utf-8"))
+            if data.get("password") == "sk_secret_pw":
+                return 200, {"success": True, "access_token": "tok_ok"}, "{}"
+            return 401, {"success": False}, "{}"
+        if "oauth.secure.pixiv.net" in url:
+            return 200, {"access_token": "px_access"}, "{}"
+        if "bsky.social" in url:
+            return 200, {"accessJwt": "bsky_jwt"}, "{}"
+        if "danbooru.donmai.us" in url:
+            return 200, {"id": 42, "name": "dan_user"}, "{}"
+        if "wallhaven.cc" in url:
+            return 401, {"error": "Unauthorized"}, "{}"
+        return 404, {}, ""
+
+    monkeypatch.setattr("gallery_grabber.core.auth._safe_json_http_request", _fake_http)
+    assert test_oauth_provider("sankaku", {"username": "sk_user", "password": "sk_secret_pw"})[0] is True
+    assert test_oauth_provider("sankaku", {"username": "sk_user", "password": "wrong"})[0] is False
+    assert test_oauth_provider("pixiv", {"refresh-token": "rt"})[0] is True
+    assert test_oauth_provider("bluesky", {"username": "u.bsky.social", "password": "app"})[0] is True
+    assert test_oauth_provider("danbooru", {"username": "dan", "api-key": "k"})[0] is True
+    assert test_oauth_provider("wallhaven", {"api-key": "bad"})[0] is False
+
+    # 4. SettingsDialog exposes Tab 2 'OAuth & API' with all non-Pixiv providers + validation UI
+    dlg = SettingsDialog(cfg, initial_tab=2)
+    assert dlg.tabs.count() == 3
+    assert dlg.tabs.tabText(0) == "Geral"
+    assert dlg.tabs.tabText(1) == "Autenticação"
+    assert dlg.tabs.tabText(2) == "OAuth & API"
+    assert dlg.tabs.currentIndex() == 2
+
+    expected_card_ids = {spec["id"] for spec in OAUTH_API_PROVIDERS if spec["id"] != "pixiv"}
+    assert set(dlg.oauth_cards.keys()) == expected_card_ids
+
+    sk_card = dlg.oauth_cards["sankaku"]
+    assert sk_card.field_inputs["username"].text() == "sk_user"
+    assert sk_card.lbl_status.text() == "Configurado"
+
+    # Synchronous _on_validation_finished updates badge & feedback cleanly
+    sk_card._on_validation_finished(True, "Login Sankaku ativo e válido.")
+    assert sk_card.lbl_status.text() == "Ativo"
+    assert "ativo e válido" in sk_card.lbl_feedback.text()
+
+    sk_card.clear_credentials()
+    assert cfg.get_oauth_credentials("sankaku") == {}
+    assert sk_card.lbl_status.text() == "Não configurado"
+
+    # Save via card UI
+    sk_card.field_inputs["username"].setText("new_sk")
+    sk_card.field_inputs["password"].setText("new_pw")
+    sk_card.save_credentials()
+    assert cfg.get_oauth_credentials("sankaku") == {"username": "new_sk", "password": "new_pw"}
+    assert sk_card.lbl_status.text() == "Configurado"
+    dlg.close()
