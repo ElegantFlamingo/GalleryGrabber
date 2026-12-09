@@ -87,6 +87,7 @@ class DownloadQueueManager(QtCore.QObject):
         downloader: GalleryDLDownloader,
         cookies_provider=None,
         pixiv_auth_provider=None,
+        global_excluded_tags_provider=None,
         rate_limit_cooldown: float = 120.0,
         parent=None,
     ):
@@ -94,6 +95,7 @@ class DownloadQueueManager(QtCore.QObject):
         self.downloader = downloader
         self._cookies_provider = cookies_provider
         self._pixiv_auth_provider = pixiv_auth_provider
+        self._global_excluded_tags_provider = global_excluded_tags_provider
         self._rate_limit_cooldown = float(rate_limit_cooldown)
         self.jobs: list[DownloadJob] = []
         self.active_job: DownloadJob | None = None
@@ -219,6 +221,8 @@ class DownloadQueueManager(QtCore.QObject):
                 "batch_mode": chosen.batch_mode,
                 "selected_items": chosen.selected_items,
             }
+            if callable(self._global_excluded_tags_provider):
+                dl_kwargs["global_excluded_tags"] = self._global_excluded_tags_provider()
             if pixiv_auth_file is not None:
                 dl_kwargs["pixiv_auth_file"] = pixiv_auth_file
             self.downloader.start_download(chosen.folder, **dl_kwargs)

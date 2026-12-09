@@ -769,6 +769,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.downloader,
             cookies_provider=lambda: self.config.cookies_file,
             pixiv_auth_provider=lambda: self.config.pixiv_auth_file,
+            global_excluded_tags_provider=lambda: self.config.global_excluded_tags,
             parent=self,
         )
         self.queue_manager.queue_changed.connect(self._refresh_queue_view)
@@ -1547,12 +1548,25 @@ class MainWindow(QtWidgets.QMainWindow):
         target = folder or self.current_folder or getattr(self.inspector, "current_folder", None)
         if not target:
             return
-        dialog = FolderSettingsDialog(target, parent=self)
+        dialog = FolderSettingsDialog(target, parent=self, config=self.config)
         dialog.download_requested.connect(self.start_folder_download)
         dialog.check_new_requested.connect(self.start_check_new)
         dialog.rescan_missing_requested.connect(self.start_rescan_missing)
         dialog.folder_updated.connect(self.on_folder_updated)
+        dialog.filter_folder_by_items_requested.connect(self._on_filter_folder_by_tag_matches)
+        dialog.items_trashed.connect(self._on_folder_items_trashed)
         dialog.exec()
+
+    def _on_filter_folder_by_tag_matches(self, folder: GalleryFolder, archive_keys: list) -> None:
+        if self.current_folder is None or self.current_folder.path.resolve() != folder.path.resolve():
+            self.on_folder_opened(folder)
+        self.explorer.set_archive_key_filter(archive_keys)
+
+    def _on_folder_items_trashed(self, folder: GalleryFolder, _count: int) -> None:
+        if self.current_folder is not None and self.current_folder.path.resolve() == folder.path.resolve():
+            self.explorer.show_folder_contents(self.current_folder, sync_disk=False)
+        self.inspector.set_folder(folder)
+        self.update_library_counts_and_footer()
 
     @QtCore.Slot(object)
     def _on_background_folder_synced(self, synced_folder: GalleryFolder) -> None:
@@ -2427,7 +2441,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._current_scan_dialog = ScanProgressDialog("Verificando Conteúdos Novos...", parent=self)
         self._current_scan_dialog.stop_requested.connect(self.verifier.stop)
 
-        scan_kwargs = {"mode": "check_new", "cookies_file": self.config.cookies_file}
+        scan_kwargs = {
+            "mode": "check_new",
+            "cookies_file": self.config.cookies_file,
+            "global_excluded_tags": self.config.global_excluded_tags,
+        }
         if self.config.pixiv_auth_file is not None:
             scan_kwargs["pixiv_auth_file"] = self.config.pixiv_auth_file
         self.verifier.start_scan(target, **scan_kwargs)
@@ -2459,7 +2477,11 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self._current_scan_dialog.stop_requested.connect(self.verifier.stop)
 
-        scan_kwargs = {"mode": "rescan_missing", "cookies_file": self.config.cookies_file}
+        scan_kwargs = {
+            "mode": "rescan_missing",
+            "cookies_file": self.config.cookies_file,
+            "global_excluded_tags": self.config.global_excluded_tags,
+        }
         if self.config.pixiv_auth_file is not None:
             scan_kwargs["pixiv_auth_file"] = self.config.pixiv_auth_file
         self.verifier.start_scan(target, **scan_kwargs)

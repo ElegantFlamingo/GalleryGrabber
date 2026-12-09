@@ -1484,6 +1484,8 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self._rubber_band: QtWidgets.QRubberBand | None = None
         self._rb_origin: QtCore.QPoint | None = None
         self.empty_state_label: QtWidgets.QLabel | None = None
+        self._active_archive_key_filter: set[str] | None = None
+        self._active_archive_key_filter_label: str = ""
 
         self._resize_timer = QtCore.QTimer(self)
         self._resize_timer.setSingleShot(True)
@@ -1774,6 +1776,24 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self.btn_clipboard_clear.clicked.connect(self.action_clear_clipboard)
         cb_layout.addWidget(self.btn_clipboard_clear)
         root_layout.addWidget(self.clipboard_banner)
+
+        # Retroactive Tag-Filter Preview Banner (hidden by default)
+        self._tag_filter_banner = QtWidgets.QFrame(self)
+        self._tag_filter_banner.setObjectName("tagFilterBanner")
+        self._tag_filter_banner.setVisible(False)
+        tfb_layout = QtWidgets.QHBoxLayout(self._tag_filter_banner)
+        tfb_layout.setContentsMargins(12, 6, 12, 6)
+        tfb_layout.setSpacing(8)
+        self._lbl_tag_filter_banner = QtWidgets.QLabel("", self._tag_filter_banner)
+        self._lbl_tag_filter_banner.setWordWrap(True)
+        tfb_layout.addWidget(self._lbl_tag_filter_banner, stretch=1)
+        self._btn_clear_tag_filter_banner = QtWidgets.QPushButton("Limpar filtro", self._tag_filter_banner)
+        self._btn_clear_tag_filter_banner.setObjectName("ghostButton")
+        self._btn_clear_tag_filter_banner.setFixedHeight(26)
+        self._btn_clear_tag_filter_banner.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self._btn_clear_tag_filter_banner.clicked.connect(self.clear_archive_key_filter)
+        tfb_layout.addWidget(self._btn_clear_tag_filter_banner)
+        root_layout.addWidget(self._tag_filter_banner)
 
         # Dual-page stack: Page 0 = persistent Library Home, Page 1 = virtualized Folder media grid
         self._view_stack = QtWidgets.QStackedWidget(self)
@@ -2536,6 +2556,10 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self.current_folder = None
         self.current_rel_subfolder = ""
         self._rendered_context = (None, "")
+        self._active_archive_key_filter = None
+        self._active_archive_key_filter_label = ""
+        if hasattr(self, "_tag_filter_banner"):
+            self._tag_filter_banner.setVisible(False)
         self.controls_bar.setVisible(False)
         if hasattr(self, "library_size_bar"):
             self.library_size_bar.setVisible(True)
@@ -2620,9 +2644,41 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self._library_cols_built = cols
         self._sync_clipboard_visuals()
 
+    def set_archive_key_filter(self, archive_keys: list[str] | set[str] | None, label: str = "") -> None:
+        if not archive_keys:
+            self.clear_archive_key_filter()
+            return
+        self._active_archive_key_filter = {str(k) for k in archive_keys if k}
+        self._active_archive_key_filter_label = label
+        cnt = len(self._active_archive_key_filter)
+        text = label or (
+            tr("Exibindo 1 mídia correspondente ao filtro de tags")
+            if cnt == 1
+            else tr(f"Exibindo {cnt} mídias correspondentes ao filtro de tags")
+        )
+        if hasattr(self, "_lbl_tag_filter_banner"):
+            self._lbl_tag_filter_banner.setText(text)
+            self._tag_filter_banner.setVisible(True)
+        if self.current_folder is not None:
+            self.show_folder_contents(self.current_folder, sync_disk=False)
+
+    def clear_archive_key_filter(self) -> None:
+        had_filter = self._active_archive_key_filter is not None
+        self._active_archive_key_filter = None
+        self._active_archive_key_filter_label = ""
+        if hasattr(self, "_tag_filter_banner"):
+            self._tag_filter_banner.setVisible(False)
+        if had_filter and self.current_folder is not None:
+            self.show_folder_contents(self.current_folder, sync_disk=False)
+
     def show_folder_contents(self, folder: GalleryFolder, search_query: str | None = None, sync_disk: bool = False) -> None:
         prev_folder_path, prev_rel = self._rendered_context
         same_context = (prev_folder_path, prev_rel) == (folder.path, self.current_rel_subfolder)
+        if prev_folder_path is not None and prev_folder_path != folder.path:
+            self._active_archive_key_filter = None
+            self._active_archive_key_filter_label = ""
+            if hasattr(self, "_tag_filter_banner"):
+                self._tag_filter_banner.setVisible(False)
         prev_scroll_val = self.scroll.verticalScrollBar().value() if same_context else 0
 
         cur_rel_clean = self.current_rel_subfolder.strip("/")
@@ -2708,9 +2764,13 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         if same_context:
             self.selected_subfolders &= set(self.subfolder_cards.keys())
 
-        # B) Render Media Files at current level
-        rows = folder.db.get_items_at_level(self.current_rel_subfolder, status="PRESENT")
-        items = [dict(r) for r in rows]
+        # B) Render Media Files at current level (or across whole folder when tag-filter preview is active)
+        if self._active_archive_key_filter is not None:
+            rows = folder.db.get_items(status="PRESENT")
+            items = [dict(r) for r in rows if r["archive_key"] in self._active_archive_key_filter]
+        else:
+            rows = folder.db.get_items_at_level(self.current_rel_subfolder, status="PRESENT")
+            items = [dict(r) for r in rows]
 
         # 1. Filter by Media Type (Todos, Imagens, GIFs, Vídeos, Favoritos, Não Vistos)
         filter_type = self.combo_filter_type.currentData() if hasattr(self, "combo_filter_type") else "all"

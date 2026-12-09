@@ -70,6 +70,11 @@ class _DialogOutsideClickFilter(QtCore.QObject):
         return False
 
     def eventFilter(self, watched, event) -> bool:
+        if not _is_valid_qobject(self.dialog):
+            app = QtWidgets.QApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self)
+            return False
         if not self.dialog.isWindow():
             return super().eventFilter(watched, event)
         etype = event.type()

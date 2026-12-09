@@ -889,6 +889,83 @@ QPushButton#suggestChipBtn {{
     font-weight: 600;
 }}
 
+QFrame#tagChipBlacklist {{
+    background-color: {p['badge_expired_bg']};
+    color: {p['badge_expired_fg']};
+    border: 1px solid {p['badge_expired_border']};
+    border-radius: 12px;
+}}
+
+QFrame#tagChipBlacklist QLabel {{
+    color: {p['badge_expired_fg']};
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+QFrame#tagChipWhitelist {{
+    background-color: {p['badge_valid_bg']};
+    color: {p['badge_valid_fg']};
+    border: 1px solid {p['badge_valid_border']};
+    border-radius: 12px;
+}}
+
+QFrame#tagChipWhitelist QLabel {{
+    color: {p['badge_valid_fg']};
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+QFrame#tagChipInherited {{
+    background-color: {p['badge_bg']};
+    color: {p['text_secondary']};
+    border: 1px solid {p['border_subtle']};
+    border-radius: 12px;
+}}
+
+QFrame#tagChipInherited QLabel {{
+    color: {p['text_secondary']};
+    font-size: 11px;
+    font-weight: 500;
+}}
+
+QToolButton#tagChipRemoveBtn {{
+    background-color: transparent;
+    border: none;
+    border-radius: 8px;
+    color: {p['text_secondary']};
+    font-size: 13px;
+    font-weight: 700;
+    padding: 0px;
+}}
+
+QToolButton#tagChipRemoveBtn:hover {{
+    background-color: {p['border_strong']};
+    color: {p['text_primary']};
+}}
+
+QPushButton#tagChipPreset {{
+    background-color: {p['bg_button']};
+    color: {p['text_secondary']};
+    border: 1px dashed {p['border_strong']};
+    border-radius: 11px;
+    padding: 2px 9px;
+    min-height: 18px;
+    font-size: 11px;
+    font-weight: 500;
+}}
+
+QPushButton#tagChipPreset:hover {{
+    background-color: {p['accent_soft_bg']};
+    color: {p['accent_text']};
+    border: 1px solid {p['accent_border']};
+}}
+
+QFrame#tagFilterBanner {{
+    background-color: {p['accent_soft_bg']};
+    border: 1px solid {p['accent_border']};
+    border-radius: 10px;
+}}
+
 QPushButton#suggestChipBtn:hover {{
     background-color: {p['accent']};
     color: #FFFFFF;

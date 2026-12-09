@@ -298,6 +298,37 @@ PT_TO_EN: dict[str, str] = {
     "Links cadastrados nesta pasta": "Links registered in this folder",
     "Adicionar Link": "Add Link",
     "Links de Origem": "Source Links",
+    "Filtro de Tags": "Tag Filter",
+    "Usar blacklist global": "Use global blacklist",
+    "Não baixar (Blacklist)": "Skip Download (Blacklist)",
+    "Mídias com qualquer regra abaixo não serão baixadas. Suporta wildcards (*) e combinações (tag1 + tag2):": (
+        "Media matching any rule below will not be downloaded. Supports wildcards (*) and combinations (tag1 + tag2):"
+    ),
+    "Ex: beach, sketch*, comic + monochrome": "e.g., beach, sketch*, comic + monochrome",
+    "Baixar apenas com (Whitelist — opcional)": "Download only with (Whitelist — optional)",
+    "Se preenchido, só baixa mídias que possuam ao menos uma destas regras:": (
+        "When set, only downloads media matching at least one of these rules:"
+    ),
+    "Ex: 1girl, solo + original": "e.g., 1girl, solo + original",
+    "Nenhuma regra ativa no momento.": "No active rules at the moment.",
+    "0 mídias já baixadas nesta pasta correspondem às regras atuais.": (
+        "0 already-downloaded media items in this folder match the current rules."
+    ),
+    "1 mídia já baixada nesta pasta corresponde às regras atuais.": (
+        "1 already-downloaded media item in this folder matches the current rules."
+    ),
+    "Filtrar na pasta": "Filter in Folder",
+    "Mover correspondentes para a lixeira": "Move Matches to Trash",
+    "Limpar mídias filtradas": "Clean Filtered Media",
+    "Herdada da blacklist global": "Inherited from global blacklist",
+    "Remover regra": "Remove rule",
+    "Filtro Global de Tags (Blacklist)": "Global Tag Filter (Blacklist)",
+    "Tags bloqueadas em todas as pastas que herdam a blacklist global. Suporta wildcards (*) e combinações (tag1 + tag2):": (
+        "Tags blocked across all folders inheriting the global blacklist. Supports wildcards (*) and combinations (tag1 + tag2):"
+    ),
+    "Ex: ai generated, censored, comic + monochrome": "e.g., ai generated, censored, comic + monochrome",
+    "Limpar filtro": "Clear filter",
+    "Exibindo 1 mídia correspondente ao filtro de tags": "Showing 1 media item matching the tag filter",
     "Filtro de Tags (Não Baixar)": "Tag Filter (Skip Download)",
     "Mídias que possuam qualquer uma destas tags (Danbooru, Pixiv, etc.) não serão baixadas:": (
         "Media containing any of these tags (Danbooru, Pixiv, etc.) will not be downloaded:"
@@ -1119,6 +1150,10 @@ PT_TO_EN_PATTERNS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]] 
     (re.compile(r"^Tags importadas para (\d+) arquivo\(s\)\.\.\.$"), lambda m: f"Imported tags for {m.group(1)} file(s)..."),
     (re.compile(r"^\[Early Abort\] Encontrados (\d+) itens já sincronizados consecutivos\. Interrompendo verificação antecipada para o link (.+)\.$"), lambda m: f"[Early Abort] Found {m.group(1)} consecutive already-synced items. Stopping early check for link {m.group(2)}."),
     (re.compile(r"^\[Tag filtrada\] (.+)$"), lambda m: f"[Filtered tag] {m.group(1)}"),
+    (re.compile(r"^(\d+) mídias já baixadas nesta pasta correspondem às regras atuais\.$"), lambda m: f"{m.group(1)} already-downloaded media items in this folder match the current rules."),
+    (re.compile(r"^Exibindo (\d+) mídias correspondentes ao filtro de tags$"), lambda m: f"Showing {m.group(1)} media items matching the tag filter"),
+    (re.compile(r"^Mover (\d+) mídia\(s\) já baixada\(s\) que correspondem ao filtro de tags para a lixeira\?$"), lambda m: f"Move {m.group(1)} already-downloaded media item(s) matching the tag filter to the trash?"),
+    (re.compile(r"^Excluir permanentemente (\d+) mídia\(s\) já baixada\(s\) que correspondem ao filtro de tags\?$"), lambda m: f"Permanently delete {m.group(1)} already-downloaded media item(s) matching the tag filter?"),
     (re.compile(r"^\[gallery-dl\]\[erro\] (.+)$"), lambda m: f"[gallery-dl][error] {m.group(1)}"),
     (re.compile(r"^\[Verifier\] Seguindo sub-galeria: (.+)$"), lambda m: f"[Verifier] Following sub-gallery: {m.group(1)}"),
     (re.compile(r"^Diretório inválido ou inexistente: (.+)$"), lambda m: f"Invalid or nonexistent directory: {m.group(1)}"),

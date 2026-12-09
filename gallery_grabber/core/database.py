@@ -191,6 +191,53 @@ class FolderDatabase:
         with self.get_connection() as conn:
             return conn.execute(query, params).fetchall()
 
+    def get_tag_counts(self, status: str = "PRESENT") -> list[tuple[str, int]]:
+        """Returns canonicalized `(tag, count)` pairs sorted by frequency descending, then tag."""
+        from gallery_grabber.core.tags import _canonical_tag_key
+
+        counts: dict[str, int] = {}
+        with self.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT tags FROM media_items WHERE status = ? AND tags != ''",
+                (status,),
+            ).fetchall()
+        for row in rows:
+            per_item: set[str] = set()
+            for raw_tag in normalize_tags(row["tags"]):
+                canon = _canonical_tag_key(raw_tag)
+                if canon:
+                    per_item.add(canon)
+            for canon in per_item:
+                counts[canon] = counts.get(canon, 0) + 1
+        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    def get_items_matching_tag_filters(
+        self,
+        excluded_tags: list[str] | None = None,
+        required_tags: list[str] | None = None,
+        status: str = "PRESENT",
+    ) -> list[dict]:
+        """Returns existing items in the folder that would be filtered out by blacklist/whitelist rules."""
+        from gallery_grabber.core.tags import evaluate_tag_filters, normalize_tag_rules
+
+        excl = normalize_tag_rules(excluded_tags)
+        req = normalize_tag_rules(required_tags)
+        if not excl and not req:
+            return []
+
+        rows = self.get_items(status=status)
+        matched: list[dict] = []
+        for row in rows:
+            item_tags = normalize_tags(row["tags"])
+            allowed, _reason = evaluate_tag_filters(
+                item_tags,
+                excluded_tags=excl,
+                required_tags=req,
+            )
+            if not allowed:
+                matched.append(dict(row))
+        return matched
+
     def get_items_at_level(self, current_rel_dir: str = "", status: str = "PRESENT") -> list[sqlite3.Row]:
         """
         Returns media items located directly at current_rel_dir (not in deeper subfolders).

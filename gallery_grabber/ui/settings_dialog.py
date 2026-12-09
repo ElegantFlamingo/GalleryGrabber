@@ -48,7 +48,9 @@ from gallery_grabber.core.auth import (
     test_oauth_provider,
     test_site_session,
 )
+from gallery_grabber.core.tags import COMMON_TAG_FILTER_PRESETS
 from gallery_grabber.ui.first_boot import detect_available_drives
+from gallery_grabber.ui.tag_filter_widgets import TagChipEditor
 from gallery_grabber.ui.theme import apply_theme, normalize_theme
 from gallery_grabber.ui.icons import get_icon
 from gallery_grabber.ui.dialog_chrome import setup_frameless_dialog_surface, run_non_modal_dialog
@@ -1225,6 +1227,39 @@ class SettingsDialog(QtWidgets.QDialog):
         trl.addWidget(self.lbl_cache_feedback)
         layout.addWidget(trash_box)
 
+        # Card: Filtro Global de Tags (Blacklist)
+        global_tags_box = QtWidgets.QFrame(gen_container)
+        global_tags_box.setObjectName("cardFrame")
+        gtl = QtWidgets.QVBoxLayout(global_tags_box)
+        gtl.setContentsMargins(14, 14, 14, 14)
+        gtl.setSpacing(8)
+
+        gt_title = QtWidgets.QLabel("Filtro Global de Tags (Blacklist)", global_tags_box)
+        gt_title.setObjectName("cardTitle")
+        gtl.addWidget(gt_title)
+
+        gt_desc = QtWidgets.QLabel(
+            "Tags bloqueadas em todas as pastas que herdam a blacklist global. "
+            "Suporta wildcards (*) e combinações (tag1 + tag2):",
+            global_tags_box,
+        )
+        gt_desc.setObjectName("mutedLabel")
+        gt_desc.setWordWrap(True)
+        gtl.addWidget(gt_desc)
+
+        self.global_excluded_tags_editor = TagChipEditor(
+            variant="blacklist",
+            placeholder="Ex: ai generated, censored, comic + monochrome",
+            presets=COMMON_TAG_FILTER_PRESETS,
+            parent=global_tags_box,
+        )
+        self.global_excluded_tags_editor.set_tags(self.config.global_excluded_tags)
+        self.global_excluded_tags_editor.tags_changed.connect(
+            lambda tags: setattr(self.config, "global_excluded_tags", list(tags))
+        )
+        gtl.addWidget(self.global_excluded_tags_editor)
+        layout.addWidget(global_tags_box)
+
         # Card: Atualizações Automáticas (GitHub)
         upd_box = QtWidgets.QFrame(gen_container)
         upd_box.setObjectName("cardFrame")
@@ -2015,6 +2050,8 @@ class SettingsDialog(QtWidgets.QDialog):
         super().reject()
 
     def accept(self) -> None:
+        if hasattr(self, "global_excluded_tags_editor"):
+            self.global_excluded_tags_editor.commit_pending_input()
         self._mark_closing()
         super().accept()
 
@@ -2022,6 +2059,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.accept()
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        if hasattr(self, "global_excluded_tags_editor"):
+            self.global_excluded_tags_editor.commit_pending_input()
         self._mark_closing()
         super().closeEvent(event)
 

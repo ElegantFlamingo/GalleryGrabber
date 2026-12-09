@@ -7,9 +7,12 @@ from __future__ import annotations
 from datetime import datetime
 from PySide6 import QtCore, QtWidgets
 
+from gallery_grabber.core.config import AppConfig
 from gallery_grabber.core.downloader import validate_url
 from gallery_grabber.core.folder import GalleryFolder
-from gallery_grabber.core.tags import normalize_excluded_tags
+from gallery_grabber.core.i18n import tr
+from gallery_grabber.core.operations import delete_media_items
+from gallery_grabber.core.tags import COMMON_TAG_FILTER_PRESETS
 from gallery_grabber.core.gdl_bootstrap import (
     any_url_is_twitter_account,
     any_url_supports_chapter_organization,
@@ -18,6 +21,7 @@ from gallery_grabber.ui.dialog_chrome import run_non_modal_dialog, setup_framele
 from gallery_grabber.ui.icons import get_icon, get_pixmap
 from gallery_grabber.ui.inspector import format_bytes
 from gallery_grabber.ui.new_folder import CooldownComboBox, OrganizationComboBox
+from gallery_grabber.ui.tag_filter_widgets import TagChipEditor
 from gallery_grabber.ui.theme import get_accent_color
 from gallery_grabber.ui.twitter_options import TwitterOptionsWidget
 
@@ -33,11 +37,15 @@ class FolderSettingsDialog(QtWidgets.QDialog):
     check_new_requested = QtCore.Signal(object)
     rescan_missing_requested = QtCore.Signal(object)
     folder_updated = QtCore.Signal(object)
+    filter_folder_by_items_requested = QtCore.Signal(object, list)
+    items_trashed = QtCore.Signal(object, int)
 
-    def __init__(self, folder: GalleryFolder, parent=None):
+    def __init__(self, folder: GalleryFolder, parent=None, config: AppConfig | None = None):
         super().__init__(parent)
         self.folder = folder
+        self.config = config
         self._block_sync = False
+        self._matching_existing_items: list[dict] = []
         self.setWindowTitle(f"Configurações — {folder.title}")
         self.setMinimumWidth(540)
         self.setMaximumWidth(620)
@@ -216,24 +224,89 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         tags_filter_card.setObjectName("cardFrame")
         tf_layout = QtWidgets.QVBoxLayout(tags_filter_card)
         tf_layout.setContentsMargins(14, 14, 14, 14)
-        tf_layout.setSpacing(8)
+        tf_layout.setSpacing(10)
 
-        tf_title = QtWidgets.QLabel("Filtro de Tags (Não Baixar)", tags_filter_card)
+        tf_title = QtWidgets.QLabel("Filtro de Tags", tags_filter_card)
         tf_title.setObjectName("cardTitle")
         tf_layout.addWidget(tf_title)
 
+        self.chk_inherit_global = QtWidgets.QCheckBox("Usar blacklist global", tags_filter_card)
+        self.chk_inherit_global.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.chk_inherit_global.toggled.connect(self._on_inherit_global_toggled)
+        tf_layout.addWidget(self.chk_inherit_global)
+
+        bl_title = QtWidgets.QLabel("Não baixar (Blacklist)", tags_filter_card)
+        bl_title.setObjectName("cardSubtitle")
+        tf_layout.addWidget(bl_title)
+
         tf_hint = QtWidgets.QLabel(
-            "Mídias que possuam qualquer uma destas tags (Danbooru, Pixiv, etc.) não serão baixadas:",
+            "Mídias com qualquer regra abaixo não serão baixadas. Suporta wildcards (*) e combinações (tag1 + tag2):",
             tags_filter_card,
         )
         tf_hint.setObjectName("mutedLabel")
         tf_hint.setWordWrap(True)
         tf_layout.addWidget(tf_hint)
 
-        self.excluded_tags_input = QtWidgets.QLineEdit(tags_filter_card)
-        self.excluded_tags_input.setPlaceholderText("Ex: beach, comic, sketch (separadas por vírgula)")
-        self.excluded_tags_input.editingFinished.connect(self._on_excluded_tags_changed)
-        tf_layout.addWidget(self.excluded_tags_input)
+        self.excluded_tags_editor = TagChipEditor(
+            variant="blacklist",
+            placeholder="Ex: beach, sketch*, comic + monochrome",
+            presets=COMMON_TAG_FILTER_PRESETS,
+            parent=tags_filter_card,
+        )
+        self.excluded_tags_editor.tags_changed.connect(self._on_excluded_tags_changed)
+        self.excluded_tags_input = self.excluded_tags_editor.line_edit
+        tf_layout.addWidget(self.excluded_tags_editor)
+
+        divider_tf = QtWidgets.QFrame(tags_filter_card)
+        divider_tf.setObjectName("sectionDivider")
+        tf_layout.addWidget(divider_tf)
+
+        wl_title = QtWidgets.QLabel("Baixar apenas com (Whitelist — opcional)", tags_filter_card)
+        wl_title.setObjectName("cardSubtitle")
+        tf_layout.addWidget(wl_title)
+
+        wl_hint = QtWidgets.QLabel(
+            "Se preenchido, só baixa mídias que possuam ao menos uma destas regras:",
+            tags_filter_card,
+        )
+        wl_hint.setObjectName("mutedLabel")
+        wl_hint.setWordWrap(True)
+        tf_layout.addWidget(wl_hint)
+
+        self.required_tags_editor = TagChipEditor(
+            variant="whitelist",
+            placeholder="Ex: 1girl, solo + original",
+            presets=(),
+            parent=tags_filter_card,
+        )
+        self.required_tags_editor.tags_changed.connect(self._on_required_tags_changed)
+        tf_layout.addWidget(self.required_tags_editor)
+
+        impact_divider = QtWidgets.QFrame(tags_filter_card)
+        impact_divider.setObjectName("sectionDivider")
+        tf_layout.addWidget(impact_divider)
+
+        self.lbl_filter_impact = QtWidgets.QLabel("", tags_filter_card)
+        self.lbl_filter_impact.setObjectName("mutedLabel")
+        self.lbl_filter_impact.setWordWrap(True)
+        tf_layout.addWidget(self.lbl_filter_impact)
+
+        impact_actions = QtWidgets.QHBoxLayout()
+        impact_actions.setSpacing(8)
+        self.btn_preview_filtered = QtWidgets.QPushButton("Filtrar na pasta", tags_filter_card)
+        self.btn_preview_filtered.setIcon(get_icon("search"))
+        self.btn_preview_filtered.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_preview_filtered.clicked.connect(self._on_preview_filtered_clicked)
+        impact_actions.addWidget(self.btn_preview_filtered)
+
+        self.btn_trash_filtered = QtWidgets.QPushButton("Mover correspondentes para a lixeira", tags_filter_card)
+        self.btn_trash_filtered.setObjectName("dangerButton")
+        self.btn_trash_filtered.setIcon(get_icon("trash", color="#FFFFFF"))
+        self.btn_trash_filtered.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_trash_filtered.clicked.connect(self._on_trash_filtered_clicked)
+        impact_actions.addWidget(self.btn_trash_filtered)
+        impact_actions.addStretch()
+        tf_layout.addLayout(impact_actions)
 
         opt_layout.addWidget(tags_filter_card)
 
@@ -290,7 +363,18 @@ class FolderSettingsDialog(QtWidgets.QDialog):
             self.spin_cooldown.setEnabled(bool(self.folder.auto_sync_enabled))
             self.cooldown_container.setVisible(bool(self.folder.auto_sync_enabled))
             self.combo_org.setValue(self.folder.organization_mode)
-            self.excluded_tags_input.setText(", ".join(self.folder.excluded_tags))
+
+            tag_counts = self.folder.db.get_tag_counts()
+            self.excluded_tags_editor.set_suggestions(tag_counts)
+            self.required_tags_editor.set_suggestions(tag_counts)
+            self.chk_inherit_global.setChecked(self.folder.inherit_global_excluded_tags)
+            global_tags = self._get_global_excluded_tags()
+            self.excluded_tags_editor.set_inherited_tags(
+                global_tags if self.folder.inherit_global_excluded_tags else []
+            )
+            self.excluded_tags_editor.set_tags(self.folder.excluded_tags)
+            self.required_tags_editor.set_tags(self.folder.required_tags)
+            self._refresh_filter_impact()
 
             if show_twitter:
                 self.twitter_options.set_state(
@@ -336,15 +420,109 @@ class FolderSettingsDialog(QtWidgets.QDialog):
             self.folder.twitter_organize_by_category = self.twitter_options.organize_by_category()
             self.folder_updated.emit(self.folder)
 
-    def _on_excluded_tags_changed(self) -> None:
-        if not self._block_sync and hasattr(self, "excluded_tags_input"):
-            cleaned = normalize_excluded_tags(self.excluded_tags_input.text())
+    def _get_global_excluded_tags(self) -> list[str]:
+        if self.config is None:
+            return []
+        return list(getattr(self.config, "global_excluded_tags", []) or [])
+
+    def _on_inherit_global_toggled(self, checked: bool) -> None:
+        global_tags = self._get_global_excluded_tags()
+        self.excluded_tags_editor.set_inherited_tags(global_tags if checked else [])
+        if not self._block_sync:
+            self.folder.inherit_global_excluded_tags = bool(checked)
+            self._refresh_filter_impact()
+            self.folder_updated.emit(self.folder)
+
+    def _on_excluded_tags_changed(self, tags: list[str] | None = None) -> None:
+        if not self._block_sync and hasattr(self, "excluded_tags_editor"):
+            cleaned = list(tags) if tags is not None else self.excluded_tags_editor.tags()
             if cleaned != self.folder.excluded_tags:
                 self.folder.excluded_tags = cleaned
                 self.folder_updated.emit(self.folder)
+            self._refresh_filter_impact()
+
+    def _on_required_tags_changed(self, tags: list[str] | None = None) -> None:
+        if not self._block_sync and hasattr(self, "required_tags_editor"):
+            cleaned = list(tags) if tags is not None else self.required_tags_editor.tags()
+            if cleaned != self.folder.required_tags:
+                self.folder.required_tags = cleaned
+                self.folder_updated.emit(self.folder)
+            self._refresh_filter_impact()
+
+    def _refresh_filter_impact(self) -> None:
+        effective_excl = self.folder.get_effective_excluded_tags(self._get_global_excluded_tags())
+        required = self.folder.required_tags
+        if not effective_excl and not required:
+            self._matching_existing_items = []
+            self.lbl_filter_impact.setText(tr("Nenhuma regra ativa no momento."))
+            self.btn_preview_filtered.setEnabled(False)
+            self.btn_trash_filtered.setEnabled(False)
+            return
+
+        matches = self.folder.db.get_items_matching_tag_filters(
+            excluded_tags=effective_excl,
+            required_tags=required,
+            status="PRESENT",
+        )
+        self._matching_existing_items = matches
+        cnt = len(matches)
+        if cnt == 0:
+            self.lbl_filter_impact.setText(
+                tr("0 mídias já baixadas nesta pasta correspondem às regras atuais.")
+            )
+        elif cnt == 1:
+            self.lbl_filter_impact.setText(
+                tr("1 mídia já baixada nesta pasta corresponde às regras atuais.")
+            )
+        else:
+            self.lbl_filter_impact.setText(
+                tr(f"{cnt} mídias já baixadas nesta pasta correspondem às regras atuais.")
+            )
+        self.btn_preview_filtered.setEnabled(cnt > 0)
+        self.btn_trash_filtered.setEnabled(cnt > 0)
+
+    def _on_preview_filtered_clicked(self) -> None:
+        self._refresh_filter_impact()
+        keys = [it.get("archive_key") for it in self._matching_existing_items if it.get("archive_key")]
+        if not keys:
+            return
+        self.accept()
+        self.filter_folder_by_items_requested.emit(self.folder, keys)
+
+    def _on_trash_filtered_clicked(self) -> None:
+        self._refresh_filter_impact()
+        items = list(self._matching_existing_items)
+        if not items:
+            return
+        cnt = len(items)
+        use_trash = bool(getattr(self.config, "use_trash", True))
+        confirm = QtWidgets.QMessageBox.question(
+            self,
+            tr("Limpar mídias filtradas"),
+            tr(
+                f"Mover {cnt} mídia(s) já baixada(s) que correspondem ao filtro de tags para a lixeira?"
+                if use_trash
+                else f"Excluir permanentemente {cnt} mídia(s) já baixada(s) que correspondem ao filtro de tags?"
+            ),
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            QtWidgets.QMessageBox.StandardButton.No,
+        )
+        if confirm != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+        delete_media_items(self.folder, items, use_trash=use_trash)
+        stats = self.folder.get_stats()
+        self.lbl_stats.setText(f"{_format_file_count(stats['total_files'])} · {format_bytes(stats['total_size'])}")
+        self._refresh_filter_impact()
+        self.items_trashed.emit(self.folder, cnt)
+        self.folder_updated.emit(self.folder)
 
     def accept(self) -> None:
+        if hasattr(self, "excluded_tags_editor"):
+            self.excluded_tags_editor.commit_pending_input()
+        if hasattr(self, "required_tags_editor"):
+            self.required_tags_editor.commit_pending_input()
         self._on_excluded_tags_changed()
+        self._on_required_tags_changed()
         super().accept()
 
     def _selected_source_url(self) -> str | None:

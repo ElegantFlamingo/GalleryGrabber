@@ -26,8 +26,8 @@ from gallery_grabber.core.gdl_bootstrap import (
 )
 from gallery_grabber.core.security import sanitize_filename, sanitize_folder_name
 from gallery_grabber.core.tags import (
+    evaluate_tag_filters,
     extract_tags_from_metadata,
-    find_matching_excluded_tags,
     is_english_or_latin_tag,
 )
 
@@ -58,6 +58,7 @@ class GalleryDLVerifier(QtCore.QObject):
         self.consecutive_known: int = 0
         self.cookies_file: Path | None = None
         self.pixiv_auth_file: Path | None = None
+        self.global_excluded_tags: list[str] = []
         self._stdout_buffer: str = ""
         self._is_active: bool = False
         self._visited_urls: set[str] = set()
@@ -81,7 +82,8 @@ class GalleryDLVerifier(QtCore.QObject):
         urls: list[str] | None = None,
         cookies_file: Path | None = None,
         pixiv_auth_file: Path | None = None,
-        early_abort_threshold: int = 5
+        early_abort_threshold: int = 5,
+        global_excluded_tags: list[str] | None = None,
     ) -> None:
         """
         Starts scanning/verifying the folder sources.
@@ -101,6 +103,7 @@ class GalleryDLVerifier(QtCore.QObject):
         self.consecutive_known = 0
         self.cookies_file = cookies_file
         self.pixiv_auth_file = pixiv_auth_file
+        self.global_excluded_tags = list(global_excluded_tags or [])
         self._stdout_buffer = ""
         self._is_active = True
         self._visited_urls.clear()
@@ -410,12 +413,22 @@ class GalleryDLVerifier(QtCore.QObject):
 
         filename, mapped_ext = self._derive_filename(download_url, metadata)
 
-        if self.mode != "sync_tags" and self.folder.excluded_tags:
-            item_tags = extract_tags_from_metadata(metadata, english_only=False)
-            matched = find_matching_excluded_tags(item_tags, self.folder.excluded_tags)
-            if matched:
-                self.log_received.emit(f"[Tag filtrada] {filename} ({', '.join(matched)})")
-                return
+        if self.mode != "sync_tags":
+            if hasattr(self.folder, "get_effective_excluded_tags"):
+                effective_excluded = self.folder.get_effective_excluded_tags(self.global_excluded_tags)
+            else:
+                effective_excluded = getattr(self.folder, "excluded_tags", None) or []
+            required = getattr(self.folder, "required_tags", None) or []
+            if effective_excluded or required:
+                item_tags = extract_tags_from_metadata(metadata, english_only=False)
+                allowed, reason = evaluate_tag_filters(
+                    item_tags,
+                    excluded_tags=effective_excluded,
+                    required_tags=required,
+                )
+                if not allowed:
+                    self.log_received.emit(f"[Tag filtrada] {filename} ({reason})")
+                    return
 
         # Deduplicate within the current scan session
         dedup_key = f"{filename}_{download_url}"

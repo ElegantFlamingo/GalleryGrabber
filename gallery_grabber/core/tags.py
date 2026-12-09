@@ -4,11 +4,21 @@ Site tag extraction and booru-style tag search utilities for GalleryGrabber.
 
 from __future__ import annotations
 
+import fnmatch
 import re
 import shlex
 from typing import Any
 
 from gallery_grabber.core.database import normalize_tags
+
+COMMON_TAG_FILTER_PRESETS: tuple[str, ...] = (
+    "ai generated",
+    "sketch",
+    "comic",
+    "wip",
+    "censored",
+    "monochrome",
+)
 
 
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
@@ -178,8 +188,24 @@ def _canonical_tag_key(tag: str) -> str:
     return re.sub(r"\s+", " ", clean).strip()
 
 
-def normalize_excluded_tags(raw: str | list[str] | tuple[str, ...] | set[str] | None) -> list[str]:
-    """Normalizes excluded-tag inputs (comma/semicolon/newline separated or iterable) preserving order."""
+def normalize_tag_rule(raw: str) -> str:
+    """Normalizes a single tag filter rule, supporting compound `+` terms and `*`/`?` wildcards."""
+    raw_str = str(raw or "").strip()
+    if not raw_str:
+        return ""
+    parts: list[str] = []
+    seen_parts: set[str] = set()
+    for part in raw_str.split("+"):
+        norm = _canonical_tag_key(part)
+        if not norm or norm in seen_parts:
+            continue
+        seen_parts.add(norm)
+        parts.append(norm)
+    return " + ".join(parts) if parts else ""
+
+
+def normalize_tag_rules(raw: str | list[str] | tuple[str, ...] | set[str] | None) -> list[str]:
+    """Normalizes tag filter rules (comma/semicolon/newline separated or iterable) preserving order."""
     if raw is None:
         return []
     parts: list[str] = []
@@ -194,22 +220,78 @@ def normalize_excluded_tags(raw: str | list[str] | tuple[str, ...] | set[str] | 
     seen: set[str] = set()
     result: list[str] = []
     for part in parts:
-        key = _canonical_tag_key(part)
-        if not key or key in seen:
+        rule = normalize_tag_rule(part)
+        if not rule or rule in seen:
             continue
-        seen.add(key)
-        result.append(key)
+        seen.add(rule)
+        result.append(rule)
     return result
 
 
-def find_matching_excluded_tags(item_tags, excluded_tags) -> list[str]:
-    """Returns sorted normalized excluded tags that match any tag in `item_tags`."""
-    excl = set(normalize_excluded_tags(excluded_tags))
-    if not excl:
-        return []
-    matched: set[str] = set()
+def normalize_excluded_tags(raw: str | list[str] | tuple[str, ...] | set[str] | None) -> list[str]:
+    """Normalizes excluded-tag inputs (comma/semicolon/newline separated or iterable) preserving order."""
+    return normalize_tag_rules(raw)
+
+
+def _canonical_tag_set(item_tags) -> set[str]:
+    result: set[str] = set()
     for t in (item_tags or ()):
         norm = _canonical_tag_key(str(t or ""))
-        if norm in excl:
-            matched.add(norm)
+        if norm:
+            result.add(norm)
+    return result
+
+
+def _single_pattern_matches(item_norm_tags: set[str], pattern: str) -> bool:
+    if "*" in pattern or "?" in pattern:
+        return any(fnmatch.fnmatchcase(tag, pattern) for tag in item_norm_tags)
+    return pattern in item_norm_tags
+
+
+def tag_rule_matches(item_norm_tags: set[str], rule: str) -> bool:
+    """Evaluates a normalized rule (single term or `a + b` AND combination) against normalized item tags."""
+    if not item_norm_tags or not rule:
+        return False
+    parts = [p.strip() for p in rule.split("+") if p.strip()]
+    return bool(parts) and all(_single_pattern_matches(item_norm_tags, p) for p in parts)
+
+
+def find_matching_excluded_tags(item_tags, excluded_tags) -> list[str]:
+    """Returns sorted normalized excluded tag rules that match `item_tags`."""
+    rules = normalize_tag_rules(excluded_tags)
+    if not rules:
+        return []
+    item_norm = _canonical_tag_set(item_tags)
+    if not item_norm:
+        return []
+    matched = {rule for rule in rules if tag_rule_matches(item_norm, rule)}
     return sorted(matched)
+
+
+def matches_required_tags(item_tags, required_tags) -> bool:
+    """Returns True when `required_tags` is empty or at least one whitelist rule matches `item_tags`."""
+    rules = normalize_tag_rules(required_tags)
+    if not rules:
+        return True
+    item_norm = _canonical_tag_set(item_tags)
+    if not item_norm:
+        return False
+    return any(tag_rule_matches(item_norm, rule) for rule in rules)
+
+
+def evaluate_tag_filters(
+    item_tags,
+    excluded_tags=None,
+    required_tags=None,
+) -> tuple[bool, str]:
+    """
+    Evaluates blacklist (`excluded_tags`) and whitelist (`required_tags`) against `item_tags`.
+    Returns `(allowed, reason)`.
+    """
+    matched_excl = find_matching_excluded_tags(item_tags, excluded_tags)
+    if matched_excl:
+        return False, ", ".join(matched_excl)
+    req_rules = normalize_tag_rules(required_tags)
+    if req_rules and not matches_required_tags(item_tags, req_rules):
+        return False, f"sem tag obrigatória: {', '.join(req_rules)}"
+    return True, ""

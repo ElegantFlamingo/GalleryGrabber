@@ -36,6 +36,8 @@ class GalleryFolder:
             "twitter_categories": ["media", "tweets", "with_replies"],
             "twitter_organize_by_category": False,
             "excluded_tags": [],
+            "required_tags": [],
+            "inherit_global_excluded_tags": True,
             "sources": []
         }
         self.load_config()
@@ -126,6 +128,30 @@ class GalleryFolder:
     def excluded_tags(self, value: list[str] | str | None) -> None:
         self.config["excluded_tags"] = normalize_excluded_tags(value)
         self.save_config()
+
+    @property
+    def required_tags(self) -> list[str]:
+        return normalize_excluded_tags(self.config.get("required_tags", []))
+
+    @required_tags.setter
+    def required_tags(self, value: list[str] | str | None) -> None:
+        self.config["required_tags"] = normalize_excluded_tags(value)
+        self.save_config()
+
+    @property
+    def inherit_global_excluded_tags(self) -> bool:
+        return bool(self.config.get("inherit_global_excluded_tags", True))
+
+    @inherit_global_excluded_tags.setter
+    def inherit_global_excluded_tags(self, value: bool) -> None:
+        self.config["inherit_global_excluded_tags"] = bool(value)
+        self.save_config()
+
+    def get_effective_excluded_tags(self, global_excluded_tags: list[str] | None = None) -> list[str]:
+        """Returns folder blacklist merged with global blacklist when inheritance is enabled."""
+        if self.inherit_global_excluded_tags and global_excluded_tags:
+            return normalize_excluded_tags(list(global_excluded_tags) + list(self.excluded_tags))
+        return self.excluded_tags
 
     @property
     def sources(self) -> list[dict]:

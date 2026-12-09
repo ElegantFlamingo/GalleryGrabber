@@ -36,6 +36,7 @@ DEFAULT_SETTINGS = {
     "auto_check_updates": True,
     "update_repo": "",
     "pending_changelog": None,
+    "global_excluded_tags": [],
 }
 
 
@@ -496,4 +497,17 @@ class AppConfig:
                 "db_path": str(value.get("db_path") or "").strip(),
                 "profile_name": str(value.get("profile_name") or "").strip(),
             }
+        self.save()
+
+    @property
+    def global_excluded_tags(self) -> list[str]:
+        from gallery_grabber.core.tags import normalize_excluded_tags
+
+        return normalize_excluded_tags(self.data.get("global_excluded_tags", []))
+
+    @global_excluded_tags.setter
+    def global_excluded_tags(self, value: list[str] | str | None) -> None:
+        from gallery_grabber.core.tags import normalize_excluded_tags
+
+        self.data["global_excluded_tags"] = normalize_excluded_tags(value)
         self.save()

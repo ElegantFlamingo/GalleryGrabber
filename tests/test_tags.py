@@ -303,14 +303,184 @@ def test_folder_excluded_tags_persistence_verifier_and_settings_ui(qtbot, tmp_pa
     assert len(ver.found_items) == 1
     assert "normal_faust" in ver.found_items[0]["filename"]
 
-    # 4. FolderSettingsDialog reads & saves excluded_tags_input cleanly
+    # 4. FolderSettingsDialog reads & saves excluded_tags_editor chips cleanly
     dlg = FolderSettingsDialog(reloaded)
     qtbot.addWidget(dlg)
-    assert dlg.excluded_tags_input.text() == "beach, nsfw"
-    dlg.excluded_tags_input.setText("beach, comic, #sketch")
-    dlg._on_excluded_tags_changed()
+    assert dlg.excluded_tags_editor.tags() == ["beach", "nsfw"]
+    dlg.excluded_tags_editor.set_tags(["beach", "comic", "#sketch"], emit=True)
     assert reloaded.excluded_tags == ["beach", "comic", "sketch"]
+    dlg.excluded_tags_editor.line_edit.setText("wip")
+    dlg.excluded_tags_editor.commit_pending_input()
+    assert reloaded.excluded_tags == ["beach", "comic", "sketch", "wip"]
     dlg.close()
+
+
+def test_tag_filter_full_package_rules_global_whitelist_ui_and_cleanup(qapp, qtbot, tmp_path, monkeypatch):
+    from gallery_grabber.core.config import AppConfig
+    from gallery_grabber.core.folder import GalleryFolder
+    from gallery_grabber.core.tags import (
+        evaluate_tag_filters,
+        find_matching_excluded_tags,
+        matches_required_tags,
+        normalize_tag_rules,
+    )
+    from gallery_grabber.ui.folder_settings_dialog import FolderSettingsDialog
+    from gallery_grabber.ui.folder_view import FolderExplorerWidget
+    from gallery_grabber.ui.settings_dialog import SettingsDialog
+
+    # 1. Wildcards + compound (+) rules + whitelist evaluation
+    assert normalize_tag_rules("sketch*, #Comic + Monochrome, blue_eyes") == [
+        "sketch*",
+        "comic + monochrome",
+        "blue eyes",
+    ]
+    assert find_matching_excluded_tags(["sketch_rough", "1girl"], ["sketch*"]) == ["sketch*"]
+    assert find_matching_excluded_tags(["comic", "1girl"], ["comic + monochrome"]) == []
+    assert find_matching_excluded_tags(["comic", "monochrome", "1girl"], ["comic + monochrome"]) == [
+        "comic + monochrome"
+    ]
+    assert matches_required_tags(["1girl", "original"], ["1girl", "solo + elf"]) is True
+    assert matches_required_tags(["1boy", "elf"], ["1girl", "solo + elf"]) is False
+    assert matches_required_tags(["solo", "elf"], ["1girl", "solo + elf"]) is True
+
+    allowed, reason = evaluate_tag_filters(
+        ["1girl", "comic", "monochrome"],
+        excluded_tags=["comic + monochrome"],
+        required_tags=["1girl"],
+    )
+    assert allowed is False
+    assert "comic + monochrome" in reason
+
+    allowed2, reason2 = evaluate_tag_filters(
+        ["1boy", "original"],
+        excluded_tags=["sketch*"],
+        required_tags=["1girl"],
+    )
+    assert allowed2 is False
+    assert "1girl" in reason2
+
+    # 2. AppConfig global blacklist + GalleryFolder inheritance & whitelist persistence
+    cfg_path = tmp_path / "settings.json"
+    cfg = AppConfig(config_file=cfg_path)
+    cfg.global_excluded_tags = ["ai_generated", "censored*"]
+    cfg_reloaded = AppConfig(config_file=cfg_path)
+    assert cfg_reloaded.global_excluded_tags == ["ai generated", "censored*"]
+
+    lib = tmp_path / "FullTagLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "ArtistA", urls=["https://danbooru.donmai.us/posts?tags=test"])
+    folder.excluded_tags = ["sketch*"]
+    folder.required_tags = ["1girl"]
+    folder.inherit_global_excluded_tags = True
+
+    reloaded = GalleryFolder(folder.path)
+    assert reloaded.excluded_tags == ["sketch*"]
+    assert reloaded.required_tags == ["1girl"]
+    assert reloaded.inherit_global_excluded_tags is True
+    assert reloaded.get_effective_excluded_tags(cfg_reloaded.global_excluded_tags) == [
+        "ai generated",
+        "censored*",
+        "sketch*",
+    ]
+
+    reloaded.inherit_global_excluded_tags = False
+    assert reloaded.get_effective_excluded_tags(cfg_reloaded.global_excluded_tags) == ["sketch*"]
+    reloaded.inherit_global_excluded_tags = True
+
+    # 3. Database tag counts + matching items query + Verifier respects global + whitelist
+    (reloaded.path / "keep.jpg").write_bytes(b"keep")
+    (reloaded.path / "drop_ai.jpg").write_bytes(b"drop_ai")
+    (reloaded.path / "drop_no_girl.jpg").write_bytes(b"drop_no_girl")
+    reloaded.db.sync_disk_files(reloaded.path)
+    items_by_name = {row["filename"]: row["archive_key"] for row in reloaded.db.get_items(status="PRESENT")}
+    reloaded.db.add_tags(items_by_name["keep.jpg"], ["1girl", "original"])
+    reloaded.db.add_tags(items_by_name["drop_ai.jpg"], ["1girl", "ai_generated"])
+    reloaded.db.add_tags(items_by_name["drop_no_girl.jpg"], ["1boy", "original"])
+
+    counts = dict(reloaded.db.get_tag_counts())
+    assert counts["original"] == 2
+    assert counts["1girl"] == 2
+    assert counts["ai generated"] == 1
+
+    eff_excl = reloaded.get_effective_excluded_tags(cfg_reloaded.global_excluded_tags)
+    matches = reloaded.db.get_items_matching_tag_filters(excluded_tags=eff_excl, required_tags=reloaded.required_tags)
+    matched_names = sorted(m["filename"] for m in matches)
+    assert matched_names == ["drop_ai.jpg", "drop_no_girl.jpg"]
+
+    ver = GalleryDLVerifier()
+    ver.folder = reloaded
+    ver.global_excluded_tags = cfg_reloaded.global_excluded_tags
+    ver.mode = "check_new"
+    ver.current_url = reloaded.sources[0]["url"]
+    ver._parent_url_map = {ver.current_url: ver.current_url}
+    ver.found_items.clear()
+    ver.found_keys.clear()
+    ver.is_cancelling = False
+    ver._current_url_early_aborted = False
+
+    ver._process_remote_item(
+        "https://cdn.example/global_blocked.jpg",
+        {"category": "danbooru", "id": 1, "filename": "global_blocked", "extension": "jpg", "tag_string": "1girl ai_generated"},
+    )
+    ver._process_remote_item(
+        "https://cdn.example/missing_whitelist.jpg",
+        {"category": "danbooru", "id": 2, "filename": "missing_whitelist", "extension": "jpg", "tag_string": "1boy solo"},
+    )
+    ver._process_remote_item(
+        "https://cdn.example/accepted.jpg",
+        {"category": "danbooru", "id": 3, "filename": "accepted", "extension": "jpg", "tag_string": "1girl solo"},
+    )
+    assert len(ver.found_items) == 1
+    assert "accepted" in ver.found_items[0]["filename"]
+
+    # 4. FolderSettingsDialog chips, inherited global toggle, autocomplete & retroactive trash
+    dlg = FolderSettingsDialog(reloaded, config=cfg_reloaded)
+    qtbot.addWidget(dlg)
+    assert dlg.chk_inherit_global.isChecked() is True
+    assert dlg.excluded_tags_editor._inherited_tags == ["ai generated", "censored*"]
+    assert dlg.excluded_tags_editor.tags() == ["sketch*"]
+    assert dlg.required_tags_editor.tags() == ["1girl"]
+    assert "2" in dlg.lbl_filter_impact.text()
+    assert dlg.btn_preview_filtered.isEnabled() is True
+    assert dlg.btn_trash_filtered.isEnabled() is True
+    assert "1girl (2)" in dlg.excluded_tags_editor._completer_model.stringList()
+
+    from PySide6 import QtWidgets
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox,
+        "question",
+        lambda *a, **kw: QtWidgets.QMessageBox.StandardButton.Yes,
+    )
+    dlg._on_trash_filtered_clicked()
+    remaining = [r["filename"] for r in reloaded.db.get_items(status="PRESENT")]
+    assert remaining == ["keep.jpg"]
+    assert "0" in dlg.lbl_filter_impact.text()
+    assert dlg.btn_trash_filtered.isEnabled() is False
+    dlg.close()
+
+    # 5. FolderExplorerWidget archive-key filter & banner
+    from PySide6 import QtCore
+    explorer = FolderExplorerWidget(QtCore.QThreadPool.globalInstance())
+    qtbot.addWidget(explorer)
+    explorer.show()
+    explorer.show_folder_contents(reloaded, sync_disk=False)
+    explorer.set_archive_key_filter([items_by_name["keep.jpg"]])
+    assert explorer._tag_filter_banner.isVisible() is True
+    assert len(explorer.displayed_items) == 1
+    explorer.clear_archive_key_filter()
+    assert explorer._tag_filter_banner.isVisible() is False
+
+    # 6. SettingsDialog global blacklist chip editor persistence
+    sdlg = SettingsDialog(cfg_reloaded)
+    qtbot.addWidget(sdlg)
+    assert sdlg.global_excluded_tags_editor.tags() == ["ai generated", "censored*"]
+    sdlg.global_excluded_tags_editor.add_rules(["comic + monochrome"])
+    assert AppConfig(config_file=cfg_path).global_excluded_tags == [
+        "ai generated",
+        "censored*",
+        "comic + monochrome",
+    ]
+    sdlg.close()
 
 
 def test_global_search_ctrl_a_selects_all_beyond_initial_batch_and_120_items(qapp, qtbot, tmp_path):

@@ -163,6 +163,7 @@ class GalleryDLDownloader(QtCore.QObject):
         self.batch_file: Path | None = None
         self.cookies_file: Path | None = None
         self.pixiv_auth_file: Path | None = None
+        self.global_excluded_tags: list[str] = []
         self._stdout_buffer: str = ""
         self._stderr_buffer: str = ""
         self._url_subdir_map: dict[str, str] = {}
@@ -180,7 +181,8 @@ class GalleryDLDownloader(QtCore.QObject):
         pixiv_auth_file: Path | None = None,
         extra_args: list[str] | None = None,
         batch_mode: bool = False,
-        selected_items: list[dict] | None = None
+        selected_items: list[dict] | None = None,
+        global_excluded_tags: list[str] | None = None,
     ) -> None:
         """
         Starts downloading a list of URLs (or all folder.sources) into folder.path.
@@ -194,6 +196,7 @@ class GalleryDLDownloader(QtCore.QObject):
         self.downloaded_count = 0
         self.is_cancelling = False
         self.pending_selected_items = list(selected_items) if selected_items else []
+        self.global_excluded_tags = list(global_excluded_tags or [])
 
         if urls is None:
             raw_urls = [s.get("url", "") for s in folder.sources]
@@ -276,11 +279,19 @@ class GalleryDLDownloader(QtCore.QObject):
         # Inherit current python environment (scrubbing PySide6/shiboken6 from LD_LIBRARY_PATH for ffmpeg)
         q_env = QtCore.QProcessEnvironment.systemEnvironment()
         _sanitize_qprocess_ld_library_path(q_env)
-        excluded = getattr(self.current_folder, "excluded_tags", None) or []
+        if hasattr(self.current_folder, "get_effective_excluded_tags"):
+            excluded = self.current_folder.get_effective_excluded_tags(self.global_excluded_tags)
+        else:
+            excluded = getattr(self.current_folder, "excluded_tags", None) or []
         if excluded:
             q_env.insert("GG_EXCLUDED_TAGS", json.dumps(excluded, ensure_ascii=False))
         else:
             q_env.remove("GG_EXCLUDED_TAGS")
+        required = getattr(self.current_folder, "required_tags", None) or []
+        if required:
+            q_env.insert("GG_REQUIRED_TAGS", json.dumps(required, ensure_ascii=False))
+        else:
+            q_env.remove("GG_REQUIRED_TAGS")
         self.process.setProcessEnvironment(q_env)
 
         # Build gallery-dl command line arguments (without shell, strictly argv list)

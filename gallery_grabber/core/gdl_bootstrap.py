@@ -910,19 +910,19 @@ def _patch_twitter_transaction_id() -> None:
 
 
 def _patch_downloadjob() -> None:
-    """Patches gallery_dl.job.DownloadJob.handle_url to filter excluded tags and emit extracted site tags."""
+    """Patches gallery_dl.job.DownloadJob.handle_url to filter excluded/required tags and emit extracted site tags."""
     import json
     import os
     import gallery_dl.job as gdl_job
-    from gallery_grabber.core.tags import extract_tags_from_metadata, find_matching_excluded_tags
+    from gallery_grabber.core.tags import evaluate_tag_filters, extract_tags_from_metadata
 
     if getattr(gdl_job.DownloadJob, "_gg_tags_patched", False):
         return
 
     orig_handle_url = gdl_job.DownloadJob.handle_url
 
-    def _load_excluded_tags() -> list[str]:
-        raw = os.environ.get("GG_EXCLUDED_TAGS", "").strip()
+    def _load_tag_env(var_name: str) -> list[str]:
+        raw = os.environ.get(var_name, "").strip()
         if not raw:
             return []
         try:
@@ -932,18 +932,23 @@ def _patch_downloadjob() -> None:
             return []
 
     def patched_handle_url(self, url, kwdict):
-        excluded = _load_excluded_tags()
-        if excluded and isinstance(kwdict, dict):
+        excluded = _load_tag_env("GG_EXCLUDED_TAGS")
+        required = _load_tag_env("GG_REQUIRED_TAGS")
+        if (excluded or required) and isinstance(kwdict, dict):
             item_tags = extract_tags_from_metadata(kwdict, english_only=False)
-            matched = find_matching_excluded_tags(item_tags, excluded)
-            if matched:
+            allowed, reason = evaluate_tag_filters(
+                item_tags,
+                excluded_tags=excluded,
+                required_tags=required,
+            )
+            if not allowed:
                 fname = (
                     getattr(getattr(self, "pathfmt", None), "filename", None)
                     or kwdict.get("filename")
                     or kwdict.get("id")
                     or url
                 )
-                print(f"[Tag filtrada] {fname} ({', '.join(matched)})", flush=True)
+                print(f"[Tag filtrada] {fname} ({reason})", flush=True)
                 return None
 
         res = orig_handle_url(self, url, kwdict)
