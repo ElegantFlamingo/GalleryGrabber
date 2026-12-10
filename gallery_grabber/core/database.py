@@ -13,6 +13,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".avif", ".heic
 GIF_EXTS = {".gif"}
 VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".avi", ".wmv", ".m4v"}
 ALL_SUPPORTED_EXTS = IMAGE_EXTS | GIF_EXTS | VIDEO_EXTS
+_TAG_COUNTS_CACHE: dict[tuple[str, str, int, int, int, int], list[tuple[str, int]]] = {}
 
 
 def get_media_type(extension: str) -> str:
@@ -205,6 +206,23 @@ class FolderDatabase:
         """Returns canonicalized `(tag, count)` pairs sorted by frequency descending, then tag."""
         from gallery_grabber.core.tags import _canonical_tag_key
 
+        try:
+            st = self.db_path.stat()
+            db_mtime, db_size = st.st_mtime_ns, st.st_size
+        except OSError:
+            db_mtime, db_size = 0, 0
+        wal_path = Path(f"{self.db_path}-wal")
+        try:
+            wst = wal_path.stat()
+            wal_mtime, wal_size = wst.st_mtime_ns, wst.st_size
+        except OSError:
+            wal_mtime, wal_size = 0, 0
+
+        cache_key = (str(self.db_path), status, db_mtime, db_size, wal_mtime, wal_size)
+        cached = _TAG_COUNTS_CACHE.get(cache_key)
+        if cached is not None:
+            return list(cached)
+
         counts: dict[str, int] = {}
         with self.get_connection() as conn:
             rows = conn.execute(
@@ -219,7 +237,11 @@ class FolderDatabase:
                     per_item.add(canon)
             for canon in per_item:
                 counts[canon] = counts.get(canon, 0) + 1
-        return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        result = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        if len(_TAG_COUNTS_CACHE) >= 64:
+            _TAG_COUNTS_CACHE.clear()
+        _TAG_COUNTS_CACHE[cache_key] = result
+        return list(result)
 
     def get_items_matching_tag_filters(
         self,

@@ -538,3 +538,62 @@ def test_favicon_mem_cache_and_verifier_domains(qapp, tmp_path):
         {"path": "/11/22/file.jpg", "extension": "jpg"},
         "https://coomer.st/onlyfans/user/1",
     ) == "https://img.coomer.st/thumbnail/data/11/22/file.jpg"
+
+
+def test_tag_counts_cache_and_lightweight_source_reorder(qapp, qtbot, tmp_path, monkeypatch):
+    from gallery_grabber.core import database as db_mod
+
+    db_mod._TAG_COUNTS_CACHE.clear()
+    lib = tmp_path / "PerfSourcesLib"
+    lib.mkdir()
+    u1 = "https://kemono.cr/discord/server/100/1"
+    u2 = "https://kemono.cr/discord/server/100/2"
+    folder = create_gallery_folder(lib, "PerfFolder", [u1, u2])
+
+    folder.db.add_or_update_item(
+        archive_key="k1",
+        filename="a.jpg",
+        relative_path="a.jpg",
+        extension=".jpg",
+        media_type="image",
+        file_size=128,
+    )
+    with folder.db.get_connection() as conn:
+        conn.execute(
+            "UPDATE media_items SET tags = ? WHERE archive_key = ?",
+            ("alpha, beta", "k1"),
+        )
+
+    counts1 = folder.db.get_tag_counts()
+    assert dict(counts1) == {"alpha": 1, "beta": 1}
+    assert len(db_mod._TAG_COUNTS_CACHE) == 1
+
+    # Second read returns cached list immediately without hitting stale data after mutation
+    counts2 = folder.db.get_tag_counts()
+    assert counts2 == counts1
+
+    with folder.db.get_connection() as conn:
+        conn.execute(
+            "UPDATE media_items SET tags = ? WHERE archive_key = ?",
+            ("alpha, gamma", "k1"),
+        )
+    counts3 = folder.db.get_tag_counts()
+    assert dict(counts3) == {"alpha": 1, "gamma": 1}
+
+    dlg = FolderSettingsDialog(folder)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qapp.processEvents()
+
+    def _fail_if_called(*_a, **_kw):
+        raise AssertionError("get_tag_counts should not run during source list reorder/toggle")
+
+    monkeypatch.setattr(folder.db, "get_tag_counts", _fail_if_called)
+
+    # Reorder & toggle must stay lightweight (no full _load_folder_state / tag query)
+    dlg._on_sources_reordered([u2, u1], u2)
+    dlg._on_toggle_url_enabled(u2, False)
+    qapp.processEvents()
+    assert [s["url"] for s in folder.sources] == [u2, u1]
+    assert folder.sources[0]["enabled"] is False
+    dlg.close()

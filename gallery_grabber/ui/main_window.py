@@ -1621,7 +1621,20 @@ class MainWindow(QtWidgets.QMainWindow):
         if hasattr(self, "left_sidebar"):
             self.left_sidebar.set_folders(self.folders, self.current_folder)
         if self.current_folder is None:
-            self.load_galleries()
+            updated_card = False
+            try:
+                target_path = folder.path.resolve()
+                for card in getattr(self.explorer, "folder_cards", []):
+                    if card.folder.path.resolve() == target_path:
+                        card.refresh_stats_and_cover()
+                        updated_card = True
+                        break
+            except Exception:
+                updated_card = False
+            if updated_card:
+                self.update_library_counts_and_footer()
+            else:
+                self.load_galleries()
         else:
             self.explorer.invalidate_library_cache(folder)
             self.update_library_counts_and_footer()

@@ -48,6 +48,10 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         self.config = config
         self._block_sync = False
         self._matching_existing_items: list[dict] = []
+        self._emit_updated_timer = QtCore.QTimer(self)
+        self._emit_updated_timer.setSingleShot(True)
+        self._emit_updated_timer.setInterval(180)
+        self._emit_updated_timer.timeout.connect(self._flush_folder_updated)
         self.setWindowTitle(f"Configurações — {folder.title}")
         self.setMinimumWidth(540)
         self.setMaximumWidth(620)
@@ -347,112 +351,73 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         footer.addWidget(btn_close)
         layout.addLayout(footer)
 
+    def _flush_folder_updated(self) -> None:
+        self.folder_updated.emit(self.folder)
+
+    def _schedule_folder_updated(self) -> None:
+        self._emit_updated_timer.start()
+
     def _trigger_action(self, signal: QtCore.SignalInstance) -> None:
         self.accept()
         signal.emit(self.folder)
 
-    def _load_folder_state(
+    def _refresh_sources_list(
         self,
         highlight_url: str = "",
         move_direction: int = 0,
         settle_offset_y: int | None = None,
     ) -> None:
-        self._block_sync = True
+        has_active_sources = bool(self.folder.get_active_source_urls())
+        self.btn_download.setEnabled(has_active_sources)
+        self.btn_check_new.setEnabled(has_active_sources)
+        self.btn_rescan.setEnabled(has_active_sources)
+
+        source_urls = [s.get("url", "") for s in self.folder.sources]
+        show_chapter = any_url_supports_chapter_organization(source_urls)
+        show_twitter = any_url_is_twitter_account(source_urls)
+        self.org_container.setVisible(show_chapter)
+        self.twitter_options.setVisible(show_twitter)
+
         vbar = self.sources_list.verticalScrollBar()
         saved_scroll = vbar.value() if vbar is not None else 0
         highlight_target: tuple[QtWidgets.QListWidgetItem, SourceRowWidget] | None = None
+
+        self.sources_list.setUpdatesEnabled(False)
         try:
-            stats = self.folder.get_stats()
-            self.lbl_stats.setText(f"{_format_file_count(stats['total_files'])} · {format_bytes(stats['total_size'])}")
-
-            created_raw = stats.get("created_at")
-            if created_raw:
-                try:
-                    dt = datetime.fromisoformat(created_raw)
-                    self.lbl_created_at.setText(f"Pasta criada em {dt.strftime('%d/%m/%Y %H:%M')}")
-                except Exception:
-                    self.lbl_created_at.setText(f"Pasta criada em {created_raw[:10]}")
-            else:
-                self.lbl_created_at.setText("")
-
-            has_active_sources = bool(self.folder.get_active_source_urls())
-            self.btn_download.setEnabled(has_active_sources)
-            self.btn_check_new.setEnabled(has_active_sources)
-            self.btn_rescan.setEnabled(has_active_sources)
-
-            source_urls = [s.get("url", "") for s in self.folder.sources]
-            show_chapter = any_url_supports_chapter_organization(source_urls)
-            show_twitter = any_url_is_twitter_account(source_urls)
-            self.org_container.setVisible(show_chapter)
-            self.twitter_options.setVisible(show_twitter)
-
-            self.sync_toggle.setChecked(bool(self.folder.auto_sync_enabled))
-            self.spin_cooldown.setValue(self.folder.cooldown_minutes)
-            self.spin_cooldown.setEnabled(bool(self.folder.auto_sync_enabled))
-            self.cooldown_container.setVisible(bool(self.folder.auto_sync_enabled))
-            p_idx = self.combo_priority.findData(self.folder.sync_priority)
-            if p_idx >= 0:
-                self.combo_priority.setCurrentIndex(p_idx)
-            self.combo_org.setValue(self.folder.organization_mode)
-
-            tag_counts = self.folder.db.get_tag_counts()
-            self.excluded_tags_editor.set_suggestions(tag_counts)
-            self.required_tags_editor.set_suggestions(tag_counts)
-            self.chk_inherit_global.setChecked(self.folder.inherit_global_excluded_tags)
-            global_tags = self._get_global_excluded_tags()
-            self.excluded_tags_editor.set_inherited_tags(
-                global_tags if self.folder.inherit_global_excluded_tags else []
-            )
-            self.excluded_tags_editor.set_tags(self.folder.excluded_tags)
-            self.required_tags_editor.set_tags(self.folder.required_tags)
-            self._refresh_filter_impact()
-
-            if show_twitter:
-                self.twitter_options.set_state(
-                    mode=self.folder.twitter_download_mode,
-                    categories=self.folder.twitter_categories,
-                    organize_by_category=self.folder.twitter_organize_by_category,
+            self.sources_list.clear()
+            favicons_dir = getattr(self.config, "favicons_dir", None) if self.config is not None else None
+            total_sources = len(self.folder.sources)
+            for idx, s in enumerate(self.folder.sources):
+                url = s.get("url", "")
+                item = QtWidgets.QListWidgetItem(self.sources_list)
+                item.setFlags(
+                    (item.flags() | QtCore.Qt.ItemFlag.ItemIsDragEnabled)
+                    & ~QtCore.Qt.ItemFlag.ItemIsDropEnabled
                 )
-
-            self.sources_list.setUpdatesEnabled(False)
-            try:
-                self.sources_list.clear()
-                favicons_dir = getattr(self.config, "favicons_dir", None) if self.config is not None else None
-                total_sources = len(self.folder.sources)
-                for idx, s in enumerate(self.folder.sources):
-                    url = s.get("url", "")
-                    item = QtWidgets.QListWidgetItem(self.sources_list)
-                    item.setFlags(
-                        (item.flags() | QtCore.Qt.ItemFlag.ItemIsDragEnabled)
-                        & ~QtCore.Qt.ItemFlag.ItemIsDropEnabled
-                    )
-                    item.setData(QtCore.Qt.ItemDataRole.UserRole, url)
-                    item.setToolTip(url)
-                    row_w = SourceRowWidget(
-                        s,
-                        index=idx,
-                        total=total_sources,
-                        favicons_dir=favicons_dir,
-                        parent=self.sources_list,
-                    )
-                    row_w.move_up_requested.connect(lambda u: self._on_move_url(u, -1))
-                    row_w.move_down_requested.connect(lambda u: self._on_move_url(u, 1))
-                    row_w.toggle_enabled_requested.connect(self._on_toggle_url_enabled)
-                    row_w.download_single_requested.connect(self._on_download_single_url)
-                    row_w.edit_requested.connect(lambda u: self._on_edit_url(u))
-                    row_w.remove_requested.connect(lambda u: self._on_remove_url(u))
-                    item.setSizeHint(
-                        QtCore.QSize(0, max(row_w.height(), row_w.sizeHint().height()))
-                    )
-                    self.sources_list.setItemWidget(item, row_w)
-                    if highlight_url and url == highlight_url:
-                        highlight_target = (item, row_w)
-            finally:
-                self.sources_list.setUpdatesEnabled(True)
+                item.setData(QtCore.Qt.ItemDataRole.UserRole, url)
+                item.setToolTip(url)
+                row_w = SourceRowWidget(
+                    s,
+                    index=idx,
+                    total=total_sources,
+                    favicons_dir=favicons_dir,
+                    parent=self.sources_list,
+                )
+                row_w.move_up_requested.connect(lambda u: self._on_move_url(u, -1))
+                row_w.move_down_requested.connect(lambda u: self._on_move_url(u, 1))
+                row_w.toggle_enabled_requested.connect(self._on_toggle_url_enabled)
+                row_w.download_single_requested.connect(self._on_download_single_url)
+                row_w.edit_requested.connect(lambda u: self._on_edit_url(u))
+                row_w.remove_requested.connect(lambda u: self._on_remove_url(u))
+                item.setSizeHint(
+                    QtCore.QSize(0, max(row_w.height(), row_w.sizeHint().height()))
+                )
+                self.sources_list.setItemWidget(item, row_w)
+                if highlight_url and url == highlight_url:
+                    highlight_target = (item, row_w)
         finally:
-            self._block_sync = False
-        if not self.isVisible():
-            self.adjustSize()
+            self.sources_list.setUpdatesEnabled(True)
+
         self.sources_list.doItemsLayout()
         if vbar is not None:
             vbar.setValue(max(vbar.minimum(), min(saved_scroll, vbar.maximum())))
@@ -476,6 +441,66 @@ class FolderSettingsDialog(QtWidgets.QDialog):
                     pass
 
             QtCore.QTimer.singleShot(0, _restore_scroll)
+
+    def _load_folder_state(
+        self,
+        highlight_url: str = "",
+        move_direction: int = 0,
+        settle_offset_y: int | None = None,
+    ) -> None:
+        self._block_sync = True
+        try:
+            stats = self.folder.get_stats()
+            self.lbl_stats.setText(f"{_format_file_count(stats['total_files'])} · {format_bytes(stats['total_size'])}")
+
+            created_raw = stats.get("created_at")
+            if created_raw:
+                try:
+                    dt = datetime.fromisoformat(created_raw)
+                    self.lbl_created_at.setText(f"Pasta criada em {dt.strftime('%d/%m/%Y %H:%M')}")
+                except Exception:
+                    self.lbl_created_at.setText(f"Pasta criada em {created_raw[:10]}")
+            else:
+                self.lbl_created_at.setText("")
+
+            self.sync_toggle.setChecked(bool(self.folder.auto_sync_enabled))
+            self.spin_cooldown.setValue(self.folder.cooldown_minutes)
+            self.spin_cooldown.setEnabled(bool(self.folder.auto_sync_enabled))
+            self.cooldown_container.setVisible(bool(self.folder.auto_sync_enabled))
+            p_idx = self.combo_priority.findData(self.folder.sync_priority)
+            if p_idx >= 0:
+                self.combo_priority.setCurrentIndex(p_idx)
+            self.combo_org.setValue(self.folder.organization_mode)
+
+            tag_counts = self.folder.db.get_tag_counts()
+            self.excluded_tags_editor.set_suggestions(tag_counts)
+            self.required_tags_editor.set_suggestions(tag_counts)
+            self.chk_inherit_global.setChecked(self.folder.inherit_global_excluded_tags)
+            global_tags = self._get_global_excluded_tags()
+            self.excluded_tags_editor.set_inherited_tags(
+                global_tags if self.folder.inherit_global_excluded_tags else []
+            )
+            self.excluded_tags_editor.set_tags(self.folder.excluded_tags)
+            self.required_tags_editor.set_tags(self.folder.required_tags)
+            self._refresh_filter_impact()
+
+            source_urls = [s.get("url", "") for s in self.folder.sources]
+            if any_url_is_twitter_account(source_urls):
+                self.twitter_options.set_state(
+                    mode=self.folder.twitter_download_mode,
+                    categories=self.folder.twitter_categories,
+                    organize_by_category=self.folder.twitter_organize_by_category,
+                )
+
+            self._refresh_sources_list(
+                highlight_url=highlight_url,
+                move_direction=move_direction,
+                settle_offset_y=settle_offset_y,
+            )
+        finally:
+            self._block_sync = False
+        if not self.isVisible():
+            self.adjustSize()
 
     def _on_sync_toggled(self, checked: bool) -> None:
         self.cooldown_container.setVisible(checked)
@@ -611,7 +636,16 @@ class FolderSettingsDialog(QtWidgets.QDialog):
             self.required_tags_editor.commit_pending_input()
         self._on_excluded_tags_changed()
         self._on_required_tags_changed()
+        if hasattr(self, "_emit_updated_timer") and self._emit_updated_timer.isActive():
+            self._emit_updated_timer.stop()
+            self.folder_updated.emit(self.folder)
         super().accept()
+
+    def done(self, result: int) -> None:
+        if hasattr(self, "_emit_updated_timer") and self._emit_updated_timer.isActive():
+            self._emit_updated_timer.stop()
+            self.folder_updated.emit(self.folder)
+        super().done(result)
 
     def _selected_source_url(self) -> str | None:
         curr = self.sources_list.currentItem()
@@ -625,31 +659,31 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             urls = dlg.valid_urls()
             if urls and self.folder.add_sources_bulk(urls) > 0:
-                self._load_folder_state()
+                self._refresh_sources_list()
                 self.folder_updated.emit(self.folder)
 
     def _on_move_url(self, url: str, delta: int) -> None:
         if self.folder.move_source(url, delta):
-            self._load_folder_state(highlight_url=url, move_direction=delta)
-            self.folder_updated.emit(self.folder)
+            self._refresh_sources_list(highlight_url=url, move_direction=delta)
+            self._schedule_folder_updated()
 
     def _on_sources_reordered(self, ordered_urls: list[str], moved_url: str) -> None:
         changed = self.folder.reorder_sources(ordered_urls)
         settle_dy = int(getattr(self.sources_list, "last_drop_settle_offset_y", 0) or 0)
         if hasattr(self.sources_list, "last_drop_settle_offset_y"):
             self.sources_list.last_drop_settle_offset_y = 0
-        self._load_folder_state(
+        self._refresh_sources_list(
             highlight_url=moved_url,
             move_direction=0,
             settle_offset_y=settle_dy,
         )
         if changed:
-            self.folder_updated.emit(self.folder)
+            self._schedule_folder_updated()
 
     def _on_toggle_url_enabled(self, url: str, enabled: bool) -> None:
         if self.folder.set_source_enabled(url, enabled):
-            self._load_folder_state()
-            self.folder_updated.emit(self.folder)
+            self._refresh_sources_list()
+            self._schedule_folder_updated()
 
     def _on_download_single_url(self, url: str) -> None:
         self.accept()
@@ -670,7 +704,7 @@ class FolderSettingsDialog(QtWidgets.QDialog):
                 QtWidgets.QMessageBox.information(self, "Link Duplicado", "Esta URL já está cadastrada.")
                 return
             if self.folder.edit_source(url, clean):
-                self._load_folder_state()
+                self._refresh_sources_list()
                 self.folder_updated.emit(self.folder)
 
     def _on_remove_url(self, target_url: str | None = None) -> None:
@@ -685,7 +719,7 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         )
         if confirm == QtWidgets.QMessageBox.StandardButton.Yes:
             self.folder.remove_source(url)
-            self._load_folder_state()
+            self._refresh_sources_list()
             self.folder_updated.emit(self.folder)
 
     def _on_sources_context_menu(self, pos: QtCore.QPoint) -> None:
