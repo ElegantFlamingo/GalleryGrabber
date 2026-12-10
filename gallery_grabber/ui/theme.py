@@ -541,7 +541,7 @@ QPushButton#sourceCardBtn, QPushButton#sourceCardDangerBtn {{
     color: {p['text_primary']};
     border: 1px solid {p['border_subtle']};
     border-radius: 7px;
-    padding: 2px 5px;
+    padding: 2px 4px;
     min-width: 0px;
     min-height: 0px;
     font-size: 11px;

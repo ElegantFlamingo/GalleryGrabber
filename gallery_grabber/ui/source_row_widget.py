@@ -117,7 +117,7 @@ class SourceRowWidget(QtWidgets.QFrame):
         rel_time = format_relative_check_time(source.get("last_checked"))
 
         root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(8, 6, 8, 6)
+        root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(5)
 
         top_row = QtWidgets.QHBoxLayout()
@@ -192,13 +192,13 @@ class SourceRowWidget(QtWidgets.QFrame):
 
         bot_row = QtWidgets.QHBoxLayout()
         bot_row.setContentsMargins(0, 0, 0, 0)
-        bot_row.setSpacing(3)
+        bot_row.setSpacing(2)
 
         def _arrow_btn(icon_name: str, tip: str) -> QtWidgets.QPushButton:
             b = QtWidgets.QPushButton(self)
             b.setObjectName("sourceCardIconBtn")
-            b.setIcon(get_icon(icon_name, size=12))
-            b.setFixedSize(24, 24)
+            b.setIcon(get_icon(icon_name, size=11))
+            b.setFixedSize(22, 24)
             b.setToolTip(tip)
             b.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             return b
@@ -206,7 +206,7 @@ class SourceRowWidget(QtWidgets.QFrame):
         def _action_btn(
             icon_name: str, label: str, tip: str, danger: bool = False
         ) -> QtWidgets.QPushButton:
-            b = QtWidgets.QPushButton(get_icon(icon_name, size=12), tr(label), self)
+            b = QtWidgets.QPushButton(get_icon(icon_name, size=11), tr(label), self)
             b.setObjectName("sourceCardDangerBtn" if danger else "sourceCardBtn")
             b.setFixedHeight(24)
             b.setToolTip(tip)
@@ -335,7 +335,8 @@ class SourceListWidget(QtWidgets.QListWidget):
         self._drag_src_row: int = -1
         self._drag_target_row: int = -1
         self._grab_offset_y: int = 0
-        self._mouse_grabbed: bool = False
+        self._app_filter_installed: bool = False
+        self._hidden_src_widget: QtWidgets.QWidget | None = None
         self._card_x: int = 0
         self._card_w: int = 0
         self._card_h: int = 66
@@ -442,18 +443,29 @@ class SourceListWidget(QtWidgets.QListWidget):
         src_widget = self.itemWidget(src_item)
 
         self._grab_offset_y = press_pos.y() - src_rect.top()
+        card_w = (
+            src_widget.width()
+            if src_widget is not None and src_widget.width() > 0
+            else src_rect.width()
+        )
+        card_h = (
+            src_widget.height()
+            if src_widget is not None and src_widget.height() > 0
+            else src_rect.height()
+        )
         self._card_x = src_rect.left()
-        self._card_w = src_rect.width()
-        self._card_h = max(1, src_rect.height())
+        self._card_w = max(1, card_w)
+        self._card_h = max(1, card_h)
         self._card_pitch = (
             self._base_content_ys[1] - self._base_content_ys[0]
             if len(self._base_content_ys) >= 2
             else self._card_h + self.spacing()
         )
 
+        card_size = QtCore.QSize(self._card_w, self._card_h)
         overlay = QtWidgets.QFrame(self.viewport())
         overlay.setObjectName("sourceDragOverlay")
-        overlay.setFixedSize(src_rect.size())
+        overlay.setFixedSize(card_size)
         overlay.setStyleSheet("background: transparent; border: none;")
         overlay.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         ov_layout = QtWidgets.QVBoxLayout(overlay)
@@ -461,7 +473,8 @@ class SourceListWidget(QtWidgets.QListWidget):
         ov_layout.setSpacing(0)
 
         ov_lbl = QtWidgets.QLabel(overlay)
-        ov_lbl.setFixedSize(src_rect.size())
+        ov_lbl.setFixedSize(card_size)
+        ov_lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
         ov_lbl.setStyleSheet("background: transparent; border: none;")
         ov_lbl.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         if src_widget is not None and src_widget.width() > 0 and src_widget.height() > 0:
@@ -474,7 +487,7 @@ class SourceListWidget(QtWidgets.QListWidget):
             p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
             clip_path = QtGui.QPainterPath()
             clip_path.addRoundedRect(
-                QtCore.QRectF(0.0, 0.0, float(src_rect.width()), float(src_rect.height())),
+                QtCore.QRectF(0.0, 0.0, float(self._card_w), float(self._card_h)),
                 14.0,
                 14.0,
             )
@@ -488,8 +501,8 @@ class SourceListWidget(QtWidgets.QListWidget):
                 QtCore.QRectF(
                     0.75,
                     0.75,
-                    max(4.0, float(src_rect.width()) - 1.5),
-                    max(4.0, float(src_rect.height()) - 1.5),
+                    max(4.0, float(self._card_w) - 1.5),
+                    max(4.0, float(self._card_h) - 1.5),
                 ),
                 13.25,
                 13.25,
@@ -498,29 +511,25 @@ class SourceListWidget(QtWidgets.QListWidget):
             ov_lbl.setPixmap(canvas)
         ov_layout.addWidget(ov_lbl)
 
-        shadow = QtWidgets.QGraphicsDropShadowEffect(overlay)
-        shadow.setBlurRadius(18)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QtGui.QColor(0, 0, 0, 140))
-        overlay.setGraphicsEffect(shadow)
-
-        overlay_y = max(
-            -self._card_h // 3,
-            min(
-                self.viewport().height() - (self._card_h * 2) // 3,
-                cur_pos.y() - self._grab_offset_y,
-            ),
-        )
+        max_y = max(0, self.viewport().height() - self._card_h)
+        overlay_y = max(0, min(max_y, cur_pos.y() - self._grab_offset_y))
         overlay.move(self._card_x, overlay_y)
         overlay.show()
         overlay.raise_()
 
-        # Transfer implicit mouse grab from child SourceRowWidget to viewport before hiding src_widget
-        self.viewport().grabMouse()
-        self._mouse_grabbed = True
-
+        # Keep src_widget visible with opacity 0.0 so Qt preserves native implicit grab on Wayland
         if src_widget is not None:
-            src_widget.hide()
+            opacity_fx = QtWidgets.QGraphicsOpacityEffect(src_widget)
+            opacity_fx.setOpacity(0.0)
+            src_widget.setGraphicsEffect(opacity_fx)
+            self._hidden_src_widget = src_widget
+        else:
+            self._hidden_src_widget = None
+
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+            self._app_filter_installed = True
 
         self._drag_overlay = overlay
         self._drag_active = True
@@ -535,13 +544,8 @@ class SourceListWidget(QtWidgets.QListWidget):
         if not self._drag_active or self._drag_overlay is None:
             return
         self._last_drag_pos = cur_pos
-        overlay_y = max(
-            -self._card_h // 3,
-            min(
-                self.viewport().height() - (self._card_h * 2) // 3,
-                cur_pos.y() - self._grab_offset_y,
-            ),
-        )
+        max_y = max(0, self.viewport().height() - self._card_h)
+        overlay_y = max(0, min(max_y, cur_pos.y() - self._grab_offset_y))
         self._drag_overlay.move(self._card_x, overlay_y)
         new_target = self._compute_target_index(overlay_y + self._card_h // 2)
         if new_target != self._drag_target_row:
@@ -572,12 +576,20 @@ class SourceListWidget(QtWidgets.QListWidget):
             self.viewport().update()
 
     def _finish_fluid_drag(self, commit: bool) -> None:
-        if self._mouse_grabbed:
-            self._mouse_grabbed = False
+        if self._app_filter_installed:
+            self._app_filter_installed = False
+            app = QtWidgets.QApplication.instance()
+            if app is not None:
+                try:
+                    app.removeEventFilter(self)
+                except RuntimeError:
+                    pass
+        if self._hidden_src_widget is not None:
             try:
-                self.viewport().releaseMouse()
+                self._hidden_src_widget.setGraphicsEffect(None)
             except RuntimeError:
                 pass
+            self._hidden_src_widget = None
         self._autoscroll_timer.stop()
         self._clear_shift_anims()
         self.viewport().unsetCursor()
@@ -628,6 +640,28 @@ class SourceListWidget(QtWidgets.QListWidget):
                 src_widget.show()
         self.doItemsLayout()
         self.viewport().update()
+
+    def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        if self._drag_active and isinstance(watched, QtWidgets.QWidget):
+            etype = event.type()
+            if etype == QtCore.QEvent.Type.MouseMove and isinstance(event, QtGui.QMouseEvent):
+                if not (event.buttons() & QtCore.Qt.MouseButton.LeftButton):
+                    self._finish_fluid_drag(commit=True)
+                    return True
+                vp_pos = self.viewport().mapFromGlobal(event.globalPosition().toPoint())
+                self._update_fluid_drag(vp_pos)
+                return True
+            if etype == QtCore.QEvent.Type.MouseButtonRelease and isinstance(event, QtGui.QMouseEvent):
+                self._finish_fluid_drag(commit=True)
+                return True
+            if (
+                etype == QtCore.QEvent.Type.KeyPress
+                and isinstance(event, QtGui.QKeyEvent)
+                and event.key() == QtCore.Qt.Key.Key_Escape
+            ):
+                self._finish_fluid_drag(commit=False)
+                return True
+        return super().eventFilter(watched, event)
 
     def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
         if event.button() == QtCore.Qt.MouseButton.LeftButton and self.count() >= 2:

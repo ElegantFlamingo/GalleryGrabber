@@ -441,7 +441,9 @@ class FolderSettingsDialog(QtWidgets.QDialog):
                     row_w.download_single_requested.connect(self._on_download_single_url)
                     row_w.edit_requested.connect(lambda u: self._on_edit_url(u))
                     row_w.remove_requested.connect(lambda u: self._on_remove_url(u))
-                    item.setSizeHint(QtCore.QSize(0, row_w.sizeHint().height()))
+                    item.setSizeHint(
+                        QtCore.QSize(0, max(row_w.height(), row_w.sizeHint().height()))
+                    )
                     self.sources_list.setItemWidget(item, row_w)
                     if highlight_url and url == highlight_url:
                         highlight_target = (item, row_w)

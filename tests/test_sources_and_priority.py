@@ -354,10 +354,22 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
         QtCore.Qt.MouseButton.LeftButton,
     )
     assert dlg.sources_list._drag_active is True
-    assert dlg.sources_list._mouse_grabbed is True
+    assert dlg.sources_list._app_filter_installed is True
     assert dlg.sources_list._drag_overlay is not None
+    cur_row0 = dlg.sources_list.itemWidget(dlg.sources_list.item(0))
+    assert dlg.sources_list._drag_overlay.height() == cur_row0.height()
     assert dlg.sources_list._grab_offset_y == press_pt.y() - r0_now.top()
     assert dlg.sources_list._drag_overlay.x() == r0_now.left()
+    assert cur_row0.isHidden() is False
+
+    # Dragging above top of card 0 clamps overlay_y >= 0 so top is never clipped
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseMove,
+        QtCore.QPoint(press_pt.x(), -20),
+        QtCore.Qt.MouseButton.NoButton,
+        QtCore.Qt.MouseButton.LeftButton,
+    )
+    assert dlg.sources_list._drag_overlay.y() >= 0
 
     # Dropping back on the original slot (no-op) keeps all 3 cards intact & visible
     _send_vp_mouse(
@@ -368,12 +380,13 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
     )
     qapp.processEvents()
     assert dlg.sources_list._drag_active is False
-    assert dlg.sources_list._mouse_grabbed is False
+    assert dlg.sources_list._app_filter_installed is False
     assert dlg.sources_list.count() == 3
     assert [s["url"] for s in folder.sources] == [u1, u3, u2]
     assert dlg.sources_list.itemWidget(dlg.sources_list.item(0)).isHidden() is False
+    assert dlg.sources_list.itemWidget(dlg.sources_list.item(0)).graphicsEffect() is None
 
-    # Starting drag near the bottom button strip does not freeze on hide/grab transfer
+    # Starting drag near the bottom button strip does not freeze on grab transfer
     bot_press_pt = QtCore.QPoint(r0_now.center().x(), r0_now.bottom() - 8)
     _send_vp_mouse(
         QtCore.QEvent.Type.MouseButtonPress,
@@ -388,7 +401,7 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
         QtCore.Qt.MouseButton.LeftButton,
     )
     assert dlg.sources_list._drag_active is True
-    assert dlg.sources_list._mouse_grabbed is True
+    assert dlg.sources_list._app_filter_installed is True
     _send_vp_mouse(
         QtCore.QEvent.Type.MouseButtonRelease,
         bot_press_pt,
@@ -397,7 +410,7 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
     )
     qapp.processEvents()
     assert dlg.sources_list._drag_active is False
-    assert dlg.sources_list._mouse_grabbed is False
+    assert dlg.sources_list._app_filter_installed is False
 
     # Dragging card 0 to slot 1, waiting for 130ms shift animation to finish, then back & to slot 2
     r0_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(0))
