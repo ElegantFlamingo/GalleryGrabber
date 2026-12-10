@@ -240,8 +240,13 @@ def test_compact_source_row_error_tooltip_and_benign_exit0_status(qapp, qtbot, t
 
     row_ok = SourceRowWidget(folder.sources[0], index=0, total=1)
     qtbot.addWidget(row_ok)
-    assert row_ok.height() <= 48
+    assert 56 <= row_ok.height() <= 72
     assert row_ok.lbl_status.isHidden() is True
+    assert row_ok.btn_toggle.text() == "Pausar"
+    assert row_ok.btn_download_one.text() == "Baixar"
+    assert row_ok.btn_open.text() == "Abrir"
+    assert row_ok.btn_edit.text() == "Editar"
+    assert row_ok.btn_remove.text() == "Remover"
 
     # 2. Non-zero exit code marks ERROR and records last_error shown in tooltip
     dl.current_folder = folder
@@ -281,10 +286,21 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
 
     assert isinstance(dlg.sources_list, SourceListWidget)
     assert dlg.sources_list.dragDropMode() == QtWidgets.QAbstractItemView.DragDropMode.InternalMove
+    assert dlg.sources_list.showDropIndicator() is False
 
     first_row = dlg.sources_list.itemWidget(dlg.sources_list.item(0))
     assert isinstance(first_row, SourceRowWidget)
     assert first_row.lbl_grip.isHidden() is False
+    # Compact 2-row labeled buttons must fit inside viewport without clipping "Remover"
+    assert first_row.minimumSizeHint().width() <= dlg.sources_list.viewport().width()
+
+    # Single deterministic drop slot between card 0 and card 1 across the entire gap band
+    r0 = dlg.sources_list.visualItemRect(dlg.sources_list.item(0))
+    r1 = dlg.sources_list.visualItemRect(dlg.sources_list.item(1))
+    gap_mid = (r0.bottom() + r1.top()) // 2
+    assert dlg.sources_list._compute_drop_row(r0.center().y() + 2) == 1
+    assert dlg.sources_list._compute_drop_row(gap_mid) == 1
+    assert dlg.sources_list._compute_drop_row(r1.center().y() - 2) == 1
 
     # Move button triggers slide + highlight feedback and updates order
     row2 = dlg.sources_list.itemWidget(dlg.sources_list.item(2))

@@ -86,7 +86,7 @@ def format_relative_check_time(iso_str: str | None) -> str:
 
 
 class SourceRowWidget(QtWidgets.QFrame):
-    """Compact single-line row bar: favicon + URL + optional error/paused badge + icon actions."""
+    """Compact two-line source card: header (favicon + URL + status) and labeled action bar."""
 
     move_up_requested = QtCore.Signal(str)
     move_down_requested = QtCore.Signal(str)
@@ -110,14 +110,18 @@ class SourceRowWidget(QtWidgets.QFrame):
         self.last_error = str(source.get("last_error") or "").strip()
         self._move_anim: QtCore.QPropertyAnimation | None = None
         self.setObjectName("siteAuthRow")
-        self.setFixedHeight(36)
+        self.setFixedHeight(64)
 
         domain, site_name = extract_source_site_info(self.url)
         rel_time = format_relative_check_time(source.get("last_checked"))
 
-        row = QtWidgets.QHBoxLayout(self)
-        row.setContentsMargins(6, 4, 8, 4)
-        row.setSpacing(6)
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(8, 6, 8, 6)
+        root.setSpacing(5)
+
+        top_row = QtWidgets.QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(6)
 
         self.lbl_grip = QtWidgets.QLabel("⋮⋮", self)
         self.lbl_grip.setObjectName("subMutedLabel")
@@ -127,7 +131,7 @@ class SourceRowWidget(QtWidgets.QFrame):
         self.lbl_grip.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
         self.lbl_grip.setToolTip(tr("Arraste para reordenar"))
         self.lbl_grip.setVisible(total > 1)
-        row.addWidget(self.lbl_grip)
+        top_row.addWidget(self.lbl_grip)
 
         lbl_icon = QtWidgets.QLabel(self)
         lbl_icon.setFixedSize(18, 18)
@@ -148,7 +152,7 @@ class SourceRowWidget(QtWidgets.QFrame):
                 lbl_icon.setPixmap(get_pixmap("globe", size=14))
         else:
             lbl_icon.setPixmap(get_pixmap("globe", size=14))
-        row.addWidget(lbl_icon)
+        top_row.addWidget(lbl_icon)
 
         self.lbl_url = QtWidgets.QLabel(self.url, self)
         self.lbl_url.setProperty("_i18n_skip", True)
@@ -160,7 +164,7 @@ class SourceRowWidget(QtWidgets.QFrame):
         if self.last_error:
             url_tip_parts.append(f"{tr('Motivo do erro:')}\n{self.last_error}")
         self.lbl_url.setToolTip("\n".join(url_tip_parts))
-        row.addWidget(self.lbl_url, stretch=1)
+        top_row.addWidget(self.lbl_url, stretch=1)
 
         raw_status = str(source.get("status") or "OK").upper()
         badge_text = ""
@@ -182,54 +186,74 @@ class SourceRowWidget(QtWidgets.QFrame):
         if badge_tip:
             self.lbl_status.setToolTip(badge_tip)
         self.lbl_status.setVisible(bool(badge_text))
-        row.addWidget(self.lbl_status)
+        top_row.addWidget(self.lbl_status)
+        root.addLayout(top_row)
 
-        def _icon_btn(icon_name: str, tip: str) -> QtWidgets.QPushButton:
+        bot_row = QtWidgets.QHBoxLayout()
+        bot_row.setContentsMargins(0, 0, 0, 0)
+        bot_row.setSpacing(4)
+
+        def _arrow_btn(icon_name: str, tip: str) -> QtWidgets.QPushButton:
             b = QtWidgets.QPushButton(self)
             b.setObjectName("ghostButton")
             b.setIcon(get_icon(icon_name, size=12))
-            b.setFixedSize(22, 22)
+            b.setFixedSize(24, 22)
             b.setToolTip(tip)
             b.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             return b
 
-        self.btn_up = _icon_btn("chevron_up", tr("Mover para cima"))
+        def _action_btn(icon_name: str, label: str, tip: str) -> QtWidgets.QPushButton:
+            b = QtWidgets.QPushButton(get_icon(icon_name, size=12), tr(label), self)
+            b.setObjectName("ghostButton")
+            b.setFixedHeight(22)
+            b.setStyleSheet("padding: 2px 7px; font-size: 11px;")
+            b.setToolTip(tip)
+            b.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+            return b
+
+        self.btn_up = _arrow_btn("chevron_up", tr("Mover para cima"))
         self.btn_up.setEnabled(index > 0)
         self.btn_up.clicked.connect(lambda: self.move_up_requested.emit(self.url))
-        row.addWidget(self.btn_up)
+        bot_row.addWidget(self.btn_up)
 
-        self.btn_down = _icon_btn("chevron_down", tr("Mover para baixo"))
+        self.btn_down = _arrow_btn("chevron_down", tr("Mover para baixo"))
         self.btn_down.setEnabled(index < total - 1)
         self.btn_down.clicked.connect(lambda: self.move_down_requested.emit(self.url))
-        row.addWidget(self.btn_down)
+        bot_row.addWidget(self.btn_down)
 
-        self.btn_toggle = _icon_btn(
+        toggle_label = "Pausar" if self.enabled else "Ativar"
+        self.btn_toggle = _action_btn(
             "pause" if self.enabled else "play",
-            tr("Pausar" if self.enabled else "Ativar"),
+            toggle_label,
+            tr(toggle_label),
         )
         self.btn_toggle.clicked.connect(
             lambda: self.toggle_enabled_requested.emit(self.url, not self.enabled)
         )
-        row.addWidget(self.btn_toggle)
+        bot_row.addWidget(self.btn_toggle)
 
-        self.btn_download_one = _icon_btn("download", tr("Baixar este link"))
+        self.btn_download_one = _action_btn("download", "Baixar", tr("Baixar este link"))
         self.btn_download_one.setEnabled(self.enabled)
         self.btn_download_one.clicked.connect(lambda: self.download_single_requested.emit(self.url))
-        row.addWidget(self.btn_download_one)
+        bot_row.addWidget(self.btn_download_one)
 
-        self.btn_open = _icon_btn("external_link", tr("Abrir no navegador"))
+        self.btn_open = _action_btn("external_link", "Abrir", tr("Abrir no navegador"))
         self.btn_open.clicked.connect(
             lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl(self.url))
         )
-        row.addWidget(self.btn_open)
+        bot_row.addWidget(self.btn_open)
 
-        self.btn_edit = _icon_btn("edit", tr("Editar Link"))
+        bot_row.addStretch(1)
+
+        self.btn_edit = _action_btn("edit", "Editar", tr("Editar Link"))
         self.btn_edit.clicked.connect(lambda: self.edit_requested.emit(self.url))
-        row.addWidget(self.btn_edit)
+        bot_row.addWidget(self.btn_edit)
 
-        self.btn_remove = _icon_btn("trash", tr("Remover Link"))
+        self.btn_remove = _action_btn("trash", "Remover", tr("Remover Link"))
         self.btn_remove.clicked.connect(lambda: self.remove_requested.emit(self.url))
-        row.addWidget(self.btn_remove)
+        bot_row.addWidget(self.btn_remove)
+
+        root.addLayout(bot_row)
 
         self._update_elided_url()
 
@@ -280,37 +304,118 @@ class SourceRowWidget(QtWidgets.QFrame):
 
 
 class SourceListWidget(QtWidgets.QListWidget):
-    """Drag-and-drop reorderable list hosting compact SourceRowWidget cards."""
+    """Drag-and-drop reorderable list with a single centered drop-slot guide."""
 
     order_changed = QtCore.Signal(list, str)  # ordered_urls, moved_url
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._drop_insert_row: int = -1
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
-        self.setDropIndicatorShown(True)
+        self.setDropIndicatorShown(False)
         self.setDragDropMode(QtWidgets.QAbstractItemView.DragDropMode.InternalMove)
         self.setDefaultDropAction(QtCore.Qt.DropAction.MoveAction)
         self.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setSpacing(4)
+        self.setSpacing(6)
         self.setStyleSheet(
             "QListWidget { background: transparent; border: none; } "
             "QListWidget::item { padding: 0px; margin: 0px; border: none; background: transparent; } "
             "QListWidget::item:selected { background: transparent; border: none; }"
         )
 
+    def _compute_drop_row(self, y: int) -> int:
+        """Returns the single insertion slot [0..count] by comparing y to each card's midpoint."""
+        for i in range(self.count()):
+            rect = self.visualItemRect(self.item(i))
+            if y < rect.center().y():
+                return i
+        return self.count()
+
+    def dragMoveEvent(self, event: QtGui.QDragMoveEvent) -> None:
+        super().dragMoveEvent(event)
+        curr = self.currentItem()
+        src_row = self.row(curr) if curr is not None else -1
+        slot = self._compute_drop_row(int(event.position().y()))
+        if src_row >= 0 and slot in (src_row, src_row + 1):
+            slot = -1
+        if slot != self._drop_insert_row:
+            self._drop_insert_row = slot
+            self.viewport().update()
+
+    def dragLeaveEvent(self, event: QtGui.QDragLeaveEvent) -> None:
+        if self._drop_insert_row != -1:
+            self._drop_insert_row = -1
+            self.viewport().update()
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event: QtGui.QDropEvent) -> None:
         curr = self.currentItem()
+        if curr is None:
+            selected = self.selectedItems()
+            curr = selected[0] if selected else None
+        src_row = self.row(curr) if curr is not None else -1
         moved_url = str(curr.data(QtCore.Qt.ItemDataRole.UserRole) or "") if curr is not None else ""
-        super().dropEvent(event)
-        ordered = [
+
+        dst_slot = self._compute_drop_row(int(event.position().y()))
+        self._drop_insert_row = -1
+        self.viewport().update()
+
+        if src_row < 0 or self.count() < 2 or not moved_url:
+            event.ignore()
+            return
+
+        target_idx = dst_slot if dst_slot <= src_row else dst_slot - 1
+        target_idx = max(0, min(self.count() - 1, target_idx))
+        if target_idx == src_row:
+            event.setDropAction(QtCore.Qt.DropAction.MoveAction)
+            event.accept()
+            return
+
+        urls = [
             str(self.item(i).data(QtCore.Qt.ItemDataRole.UserRole) or "")
             for i in range(self.count())
         ]
-        ordered = [u for u in ordered if u]
-        if ordered:
-            self.order_changed.emit(ordered, moved_url)
+        urls = [u for u in urls if u]
+        if 0 <= src_row < len(urls):
+            moved = urls.pop(src_row)
+            urls.insert(min(target_idx, len(urls)), moved)
+            event.setDropAction(QtCore.Qt.DropAction.MoveAction)
+            event.accept()
+            self.order_changed.emit(urls, moved_url)
+        else:
+            event.ignore()
+
+    def paintEvent(self, event: QtGui.QPaintEvent) -> None:
+        super().paintEvent(event)
+        slot = self._drop_insert_row
+        count = self.count()
+        if slot < 0 or count == 0:
+            return
+
+        if slot == 0:
+            line_y = max(2, self.visualItemRect(self.item(0)).top() - 3)
+        elif slot >= count:
+            line_y = min(
+                self.viewport().height() - 3,
+                self.visualItemRect(self.item(count - 1)).bottom() + 3,
+            )
+        else:
+            prev_r = self.visualItemRect(self.item(slot - 1))
+            next_r = self.visualItemRect(self.item(slot))
+            line_y = (prev_r.bottom() + next_r.top()) // 2
+
+        painter = QtGui.QPainter(self.viewport())
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        color = QtGui.QColor(get_accent_color())
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        w = max(24, self.viewport().width() - 20)
+        painter.drawRoundedRect(QtCore.QRectF(10.0, float(line_y - 1), float(w), 2.5), 1.25, 1.25)
+        painter.drawEllipse(QtCore.QPointF(10.0, float(line_y)), 3.0, 3.0)
+        painter.drawEllipse(QtCore.QPointF(float(10 + w), float(line_y)), 3.0, 3.0)
+        painter.end()
 
 
 class BulkAddSourcesDialog(QtWidgets.QDialog):
