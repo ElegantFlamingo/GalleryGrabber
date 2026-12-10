@@ -368,10 +368,12 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
     assert [s["url"] for s in folder.sources] == [u1, u3, u2]
     assert dlg.sources_list.itemWidget(dlg.sources_list.item(0)).isHidden() is False
 
-    # Dragging card 0 down past card 2's center moves it to the end cleanly
+    # Dragging card 0 to slot 1, waiting for 130ms shift animation to finish, then back & to slot 2
     r0_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(0))
+    r1_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(1))
     r2_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(2))
     press_pt2 = QtCore.QPoint(r0_now.center().x() + 20, r0_now.center().y())
+    slot1_pt = QtCore.QPoint(r1_now.center().x(), r1_now.center().y())
     target_pt = QtCore.QPoint(r2_now.center().x(), r2_now.center().y() + 8)
     _send_vp_mouse(
         QtCore.QEvent.Type.MouseButtonPress,
@@ -379,6 +381,21 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
         QtCore.Qt.MouseButton.LeftButton,
         QtCore.Qt.MouseButton.LeftButton,
     )
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseMove,
+        slot1_pt,
+        QtCore.Qt.MouseButton.NoButton,
+        QtCore.Qt.MouseButton.LeftButton,
+    )
+    assert dlg.sources_list._drag_target_row == 1
+    qtbot.wait(180)  # allow 130ms QPropertyAnimation to finish naturally before re-triggering
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseMove,
+        press_pt2,
+        QtCore.Qt.MouseButton.NoButton,
+        QtCore.Qt.MouseButton.LeftButton,
+    )
+    assert dlg.sources_list._drag_target_row == 0
     _send_vp_mouse(
         QtCore.QEvent.Type.MouseMove,
         target_pt,
@@ -393,6 +410,9 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
         QtCore.Qt.MouseButton.NoButton,
     )
     qapp.processEvents()
+    assert dlg.sources_list._drag_active is False
+    assert dlg.sources_list._drag_overlay is None
+    assert dlg.sources_list._shift_anims == {}
     assert dlg.sources_list.count() == 3
     assert [s["url"] for s in folder.sources] == [u3, u2, u1]
     dlg.close()

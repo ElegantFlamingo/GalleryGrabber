@@ -275,7 +275,7 @@ class SourceRowWidget(QtWidgets.QFrame):
         accent = get_accent_color()
         self.setStyleSheet(
             f"QFrame#siteAuthRow {{ border: 2px solid {accent}; "
-            "background-color: rgba(10, 132, 255, 0.14); border-radius: 10px; }}"
+            "background-color: rgba(10, 132, 255, 0.14); border-radius: 14px; }}"
         )
 
         def _clear_highlight() -> None:
@@ -299,6 +299,13 @@ class SourceRowWidget(QtWidgets.QFrame):
         if offset_y is not None and offset_y != 0:
             def _start_slide() -> None:
                 try:
+                    if self._move_anim is not None:
+                        try:
+                            self._move_anim.stop()
+                            self._move_anim.deleteLater()
+                        except RuntimeError:
+                            pass
+                        self._move_anim = None
                     end_pos = self.pos()
                     start_pos = QtCore.QPoint(end_pos.x(), end_pos.y() + offset_y)
                     anim = QtCore.QPropertyAnimation(self, b"pos", self)
@@ -307,7 +314,7 @@ class SourceRowWidget(QtWidgets.QFrame):
                     anim.setStartValue(start_pos)
                     anim.setEndValue(end_pos)
                     self._move_anim = anim
-                    anim.start(QtCore.QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+                    anim.start()
                 except RuntimeError:
                     pass
 
@@ -385,6 +392,19 @@ class SourceListWidget(QtWidgets.QListWidget):
             return self._base_content_ys[visual_slot] - vscroll
         return row * self._card_pitch - vscroll
 
+    def _stop_shift_anim(self, row: int) -> None:
+        anim = self._shift_anims.pop(row, None)
+        if anim is not None:
+            try:
+                anim.stop()
+                anim.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _clear_shift_anims(self) -> None:
+        for row in list(self._shift_anims.keys()):
+            self._stop_shift_anim(row)
+
     def _animate_other_cards(self, animate: bool = True) -> None:
         for i in range(self.count()):
             if i == self._drag_src_row:
@@ -394,9 +414,7 @@ class SourceListWidget(QtWidgets.QListWidget):
             if w is None:
                 continue
             target_pos = QtCore.QPoint(w.x(), self._shifted_row_y(i, self._drag_target_row))
-            prev_anim = self._shift_anims.pop(i, None)
-            if prev_anim is not None:
-                prev_anim.stop()
+            self._stop_shift_anim(i)
             if animate and w.pos() != target_pos:
                 anim = QtCore.QPropertyAnimation(w, b"pos", self)
                 anim.setDuration(130)
@@ -404,7 +422,7 @@ class SourceListWidget(QtWidgets.QListWidget):
                 anim.setStartValue(w.pos())
                 anim.setEndValue(target_pos)
                 self._shift_anims[i] = anim
-                anim.start(QtCore.QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+                anim.start()
             else:
                 w.move(target_pos)
 
@@ -435,6 +453,7 @@ class SourceListWidget(QtWidgets.QListWidget):
         overlay = QtWidgets.QFrame(self.viewport())
         overlay.setObjectName("sourceDragOverlay")
         overlay.setFixedSize(src_rect.size())
+        overlay.setStyleSheet("background: transparent; border: none;")
         overlay.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         ov_layout = QtWidgets.QVBoxLayout(overlay)
         ov_layout.setContentsMargins(0, 0, 0, 0)
@@ -442,13 +461,40 @@ class SourceListWidget(QtWidgets.QListWidget):
 
         ov_lbl = QtWidgets.QLabel(overlay)
         ov_lbl.setFixedSize(src_rect.size())
+        ov_lbl.setStyleSheet("background: transparent; border: none;")
         ov_lbl.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         if src_widget is not None and src_widget.width() > 0 and src_widget.height() > 0:
-            ov_lbl.setPixmap(src_widget.grab())
-        accent = get_accent_color()
-        ov_lbl.setStyleSheet(
-            f"QLabel {{ border: 2px solid {accent}; border-radius: 10px; background: transparent; }}"
-        )
+            src_pix = src_widget.grab()
+            dpr = src_pix.devicePixelRatio() or 1.0
+            canvas = QtGui.QPixmap(src_pix.size())
+            canvas.setDevicePixelRatio(dpr)
+            canvas.fill(QtCore.Qt.GlobalColor.transparent)
+            p = QtGui.QPainter(canvas)
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+            clip_path = QtGui.QPainterPath()
+            clip_path.addRoundedRect(
+                QtCore.QRectF(0.0, 0.0, float(src_rect.width()), float(src_rect.height())),
+                14.0,
+                14.0,
+            )
+            p.setClipPath(clip_path)
+            p.drawPixmap(0, 0, src_pix)
+            p.setClipping(False)
+            accent = get_accent_color()
+            p.setPen(QtGui.QPen(QtGui.QColor(accent), 1.5))
+            p.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(
+                QtCore.QRectF(
+                    0.75,
+                    0.75,
+                    max(4.0, float(src_rect.width()) - 1.5),
+                    max(4.0, float(src_rect.height()) - 1.5),
+                ),
+                13.25,
+                13.25,
+            )
+            p.end()
+            ov_lbl.setPixmap(canvas)
         ov_layout.addWidget(ov_lbl)
 
         shadow = QtWidgets.QGraphicsDropShadowEffect(overlay)
@@ -496,7 +542,7 @@ class SourceListWidget(QtWidgets.QListWidget):
         if new_target != self._drag_target_row:
             self._drag_target_row = new_target
             self._animate_other_cards(animate=True)
-            self.viewport().update()
+        self.viewport().update()
 
     def _on_autoscroll_tick(self) -> None:
         if not self._drag_active:
@@ -522,9 +568,7 @@ class SourceListWidget(QtWidgets.QListWidget):
 
     def _finish_fluid_drag(self, commit: bool) -> None:
         self._autoscroll_timer.stop()
-        for anim in list(self._shift_anims.values()):
-            anim.stop()
-        self._shift_anims.clear()
+        self._clear_shift_anims()
         self.viewport().unsetCursor()
 
         overlay_y = self._drag_overlay.y() if self._drag_overlay is not None else 0
@@ -611,6 +655,11 @@ class SourceListWidget(QtWidgets.QListWidget):
             return
         super().keyPressEvent(event)
 
+    def hideEvent(self, event: QtGui.QHideEvent) -> None:
+        if self._drag_active:
+            self._finish_fluid_drag(commit=False)
+        super().hideEvent(event)
+
     def paintEvent(self, event: QtGui.QPaintEvent) -> None:
         super().paintEvent(event)
         if not self._drag_active or not (0 <= self._drag_target_row < len(self._base_content_ys)):
@@ -619,10 +668,10 @@ class SourceListWidget(QtWidgets.QListWidget):
         vscroll = vbar.value() if vbar is not None else 0
         slot_y = self._base_content_ys[self._drag_target_row] - vscroll
         rect = QtCore.QRectF(
-            float(self._card_x) + 1.5,
-            float(slot_y) + 1.5,
-            max(20.0, float(self._card_w) - 3.0),
-            max(16.0, float(self._card_h) - 3.0),
+            float(self._card_x) + 1.0,
+            float(slot_y) + 1.0,
+            max(20.0, float(self._card_w) - 2.0),
+            max(16.0, float(self._card_h) - 2.0),
         )
 
         painter = QtGui.QPainter(self.viewport())
@@ -635,7 +684,7 @@ class SourceListWidget(QtWidgets.QListWidget):
         pen = QtGui.QPen(pen_color, 1.5, QtCore.Qt.PenStyle.DashLine)
         painter.setPen(pen)
         painter.setBrush(fill_color)
-        painter.drawRoundedRect(rect, 10.0, 10.0)
+        painter.drawRoundedRect(rect, 14.0, 14.0)
         painter.end()
 
 
