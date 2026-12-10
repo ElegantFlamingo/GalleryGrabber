@@ -526,6 +526,91 @@ QPushButton#iconButton:disabled {{
     border-color: transparent;
 }}
 
+/* Compact Source Card Action Pill Buttons */
+QPushButton#sourceCardBtn, QPushButton#sourceCardDangerBtn {{
+    background-color: {p['bg_button']};
+    color: {p['text_primary']};
+    border: 1px solid {p['border_subtle']};
+    border-radius: 7px;
+    padding: 2px 5px;
+    min-width: 0px;
+    min-height: 0px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+QPushButton#sourceCardBtn:hover {{
+    background-color: {p['bg_button_hover']};
+    border-color: {p['border_strong']};
+}}
+
+QPushButton#sourceCardBtn:pressed {{
+    background-color: {p['bg_button_pressed']};
+}}
+
+QPushButton#sourceCardBtn:disabled, QPushButton#sourceCardDangerBtn:disabled {{
+    background-color: transparent;
+    color: {p['text_muted']};
+    border-color: transparent;
+}}
+
+QPushButton#sourceCardDangerBtn:hover {{
+    background-color: {p['badge_expired_bg']};
+    color: {p['badge_expired_fg']};
+    border-color: {p['badge_expired_border']};
+}}
+
+QPushButton#sourceCardDangerBtn:pressed {{
+    background-color: {p['danger_bg']};
+    color: #FFFFFF;
+    border-color: {p['danger_border']};
+}}
+
+QPushButton#sourceCardIconBtn {{
+    background-color: {p['bg_button']};
+    color: {p['text_primary']};
+    border: 1px solid {p['border_subtle']};
+    border-radius: 7px;
+    padding: 0px;
+    min-width: 0px;
+    min-height: 0px;
+}}
+
+QPushButton#sourceCardIconBtn:hover {{
+    background-color: {p['bg_button_hover']};
+    border-color: {p['border_strong']};
+}}
+
+QPushButton#sourceCardIconBtn:pressed {{
+    background-color: {p['bg_button_pressed']};
+}}
+
+QPushButton#sourceCardIconBtn:disabled {{
+    background-color: transparent;
+    color: {p['text_muted']};
+    border-color: transparent;
+}}
+
+/* Folder Card Floating Gear Button */
+QPushButton#folderCardSettingsBtn {{
+    background-color: rgba(20, 20, 22, 0.78);
+    color: #FFFFFF;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 10px;
+    padding: 0px;
+    min-width: 0px;
+    min-height: 0px;
+}}
+
+QPushButton#folderCardSettingsBtn:hover {{
+    background-color: {p['accent']};
+    border-color: {p['accent_border']};
+}}
+
+QPushButton#folderCardSettingsBtn:pressed {{
+    background-color: {p['accent_pressed']};
+}}
+
 /* Integrated Window Controls & Inspector Dock */
 QPushButton#winControlBtn {{
     background-color: {p['bg_button']};

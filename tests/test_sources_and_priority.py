@@ -247,6 +247,9 @@ def test_compact_source_row_error_tooltip_and_benign_exit0_status(qapp, qtbot, t
     assert row_ok.btn_open.text() == "Abrir"
     assert row_ok.btn_edit.text() == "Editar"
     assert row_ok.btn_remove.text() == "Remover"
+    assert row_ok.btn_up.objectName() == "sourceCardIconBtn"
+    assert row_ok.btn_open.objectName() == "sourceCardBtn"
+    assert row_ok.btn_remove.objectName() == "sourceCardDangerBtn"
 
     # 2. Non-zero exit code marks ERROR and records last_error shown in tooltip
     dl.current_folder = folder
@@ -351,6 +354,7 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
         QtCore.Qt.MouseButton.LeftButton,
     )
     assert dlg.sources_list._drag_active is True
+    assert dlg.sources_list._mouse_grabbed is True
     assert dlg.sources_list._drag_overlay is not None
     assert dlg.sources_list._grab_offset_y == press_pt.y() - r0_now.top()
     assert dlg.sources_list._drag_overlay.x() == r0_now.left()
@@ -364,9 +368,36 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
     )
     qapp.processEvents()
     assert dlg.sources_list._drag_active is False
+    assert dlg.sources_list._mouse_grabbed is False
     assert dlg.sources_list.count() == 3
     assert [s["url"] for s in folder.sources] == [u1, u3, u2]
     assert dlg.sources_list.itemWidget(dlg.sources_list.item(0)).isHidden() is False
+
+    # Starting drag near the bottom button strip does not freeze on hide/grab transfer
+    bot_press_pt = QtCore.QPoint(r0_now.center().x(), r0_now.bottom() - 8)
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseButtonPress,
+        bot_press_pt,
+        QtCore.Qt.MouseButton.LeftButton,
+        QtCore.Qt.MouseButton.LeftButton,
+    )
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseMove,
+        QtCore.QPoint(bot_press_pt.x(), bot_press_pt.y() + drag_delta),
+        QtCore.Qt.MouseButton.NoButton,
+        QtCore.Qt.MouseButton.LeftButton,
+    )
+    assert dlg.sources_list._drag_active is True
+    assert dlg.sources_list._mouse_grabbed is True
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseButtonRelease,
+        bot_press_pt,
+        QtCore.Qt.MouseButton.LeftButton,
+        QtCore.Qt.MouseButton.NoButton,
+    )
+    qapp.processEvents()
+    assert dlg.sources_list._drag_active is False
+    assert dlg.sources_list._mouse_grabbed is False
 
     # Dragging card 0 to slot 1, waiting for 130ms shift animation to finish, then back & to slot 2
     r0_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(0))

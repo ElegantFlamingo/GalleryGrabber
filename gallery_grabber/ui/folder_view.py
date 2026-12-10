@@ -675,16 +675,12 @@ class FolderCard(QtWidgets.QFrame):
         top_row.addStretch()
 
         self.btn_settings = QtWidgets.QPushButton(self.cover_canvas)
+        self.btn_settings.setObjectName("folderCardSettingsBtn")
         self.btn_settings.setIcon(get_icon("settings", color="#FFFFFF", size=14))
-        self.btn_settings.setFixedSize(26, 26)
+        self.btn_settings.setFixedSize(28, 28)
         self.btn_settings.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         self.btn_settings.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_settings.setToolTip("Configurações da Pasta")
-        self.btn_settings.setStyleSheet(
-            "QPushButton { background-color: rgba(20, 20, 22, 0.72); "
-            "border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 13px; padding: 0px; }"
-            "QPushButton:hover { background-color: rgba(10, 132, 255, 0.92); border-color: #0A84FF; }"
-        )
         self.btn_settings.setVisible(False)
         self.btn_settings.clicked.connect(lambda: self.settings_requested.emit(self.folder))
         top_row.addWidget(self.btn_settings)

@@ -111,7 +111,7 @@ class SourceRowWidget(QtWidgets.QFrame):
         self.last_error = str(source.get("last_error") or "").strip()
         self._move_anim: QtCore.QPropertyAnimation | None = None
         self.setObjectName("siteAuthRow")
-        self.setFixedHeight(64)
+        self.setFixedHeight(66)
 
         domain, site_name = extract_source_site_info(self.url)
         rel_time = format_relative_check_time(source.get("last_checked"))
@@ -192,22 +192,23 @@ class SourceRowWidget(QtWidgets.QFrame):
 
         bot_row = QtWidgets.QHBoxLayout()
         bot_row.setContentsMargins(0, 0, 0, 0)
-        bot_row.setSpacing(4)
+        bot_row.setSpacing(3)
 
         def _arrow_btn(icon_name: str, tip: str) -> QtWidgets.QPushButton:
             b = QtWidgets.QPushButton(self)
-            b.setObjectName("ghostButton")
+            b.setObjectName("sourceCardIconBtn")
             b.setIcon(get_icon(icon_name, size=12))
-            b.setFixedSize(24, 22)
+            b.setFixedSize(24, 24)
             b.setToolTip(tip)
             b.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             return b
 
-        def _action_btn(icon_name: str, label: str, tip: str) -> QtWidgets.QPushButton:
+        def _action_btn(
+            icon_name: str, label: str, tip: str, danger: bool = False
+        ) -> QtWidgets.QPushButton:
             b = QtWidgets.QPushButton(get_icon(icon_name, size=12), tr(label), self)
-            b.setObjectName("ghostButton")
-            b.setFixedHeight(22)
-            b.setStyleSheet("padding: 2px 7px; font-size: 11px;")
+            b.setObjectName("sourceCardDangerBtn" if danger else "sourceCardBtn")
+            b.setFixedHeight(24)
             b.setToolTip(tip)
             b.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             return b
@@ -248,7 +249,7 @@ class SourceRowWidget(QtWidgets.QFrame):
         self.btn_edit.clicked.connect(lambda: self.edit_requested.emit(self.url))
         bot_row.addWidget(self.btn_edit)
 
-        self.btn_remove = _action_btn("trash", "Remover", tr("Remover Link"))
+        self.btn_remove = _action_btn("trash", "Remover", tr("Remover Link"), danger=True)
         self.btn_remove.clicked.connect(lambda: self.remove_requested.emit(self.url))
         bot_row.addWidget(self.btn_remove)
 
@@ -334,10 +335,11 @@ class SourceListWidget(QtWidgets.QListWidget):
         self._drag_src_row: int = -1
         self._drag_target_row: int = -1
         self._grab_offset_y: int = 0
+        self._mouse_grabbed: bool = False
         self._card_x: int = 0
         self._card_w: int = 0
-        self._card_h: int = 64
-        self._card_pitch: int = 70
+        self._card_h: int = 66
+        self._card_pitch: int = 72
         self._base_content_ys: list[int] = []
         self._last_drag_pos: QtCore.QPoint = QtCore.QPoint()
         self._drag_overlay: QtWidgets.QFrame | None = None
@@ -513,6 +515,10 @@ class SourceListWidget(QtWidgets.QListWidget):
         overlay.show()
         overlay.raise_()
 
+        # Transfer implicit mouse grab from child SourceRowWidget to viewport before hiding src_widget
+        self.viewport().grabMouse()
+        self._mouse_grabbed = True
+
         if src_widget is not None:
             src_widget.hide()
 
@@ -566,6 +572,12 @@ class SourceListWidget(QtWidgets.QListWidget):
             self.viewport().update()
 
     def _finish_fluid_drag(self, commit: bool) -> None:
+        if self._mouse_grabbed:
+            self._mouse_grabbed = False
+            try:
+                self.viewport().releaseMouse()
+            except RuntimeError:
+                pass
         self._autoscroll_timer.stop()
         self._clear_shift_anims()
         self.viewport().unsetCursor()
@@ -628,6 +640,10 @@ class SourceListWidget(QtWidgets.QListWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
+        if self._drag_active and not (event.buttons() & QtCore.Qt.MouseButton.LeftButton):
+            self._finish_fluid_drag(commit=True)
+            event.accept()
+            return
         if self._press_row >= 0 and (event.buttons() & QtCore.Qt.MouseButton.LeftButton):
             pos = event.position().toPoint()
             if not self._drag_active:
@@ -658,6 +674,11 @@ class SourceListWidget(QtWidgets.QListWidget):
         if self._drag_active:
             self._finish_fluid_drag(commit=False)
         super().hideEvent(event)
+
+    def focusOutEvent(self, event: QtGui.QFocusEvent) -> None:
+        if self._drag_active:
+            self._finish_fluid_drag(commit=False)
+        super().focusOutEvent(event)
 
     def paintEvent(self, event: QtGui.QPaintEvent) -> None:
         super().paintEvent(event)
