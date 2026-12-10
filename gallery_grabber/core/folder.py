@@ -12,6 +12,18 @@ from gallery_grabber.core.security import sanitize_folder_name, validate_path_co
 from gallery_grabber.core.database import FolderDatabase
 from gallery_grabber.core.tags import normalize_excluded_tags
 
+SYNC_PRIORITY_LEVELS: tuple[tuple[str, str], ...] = (
+    ("high", "Alta"),
+    ("normal", "Normal"),
+    ("low", "Baixa"),
+)
+SYNC_PRIORITY_WEIGHTS: dict[str, int] = {
+    "high": 0,
+    "normal": 1,
+    "low": 2,
+}
+VALID_SYNC_PRIORITIES: set[str] = set(SYNC_PRIORITY_WEIGHTS.keys())
+
 
 class GalleryFolder:
     def __init__(self, folder_path: Path | str):
@@ -31,6 +43,7 @@ class GalleryFolder:
             "updated_at": datetime.now().isoformat(),
             "auto_sync_enabled": False,
             "cooldown_minutes": 60,
+            "sync_priority": "normal",
             "organization_mode": "auto",
             "twitter_download_mode": "all",
             "twitter_categories": ["media", "tweets", "with_replies"],
@@ -74,6 +87,21 @@ class GalleryFolder:
     def cooldown_minutes(self, value: int) -> None:
         self.config["cooldown_minutes"] = max(1, int(value))
         self.save_config()
+
+    @property
+    def sync_priority(self) -> str:
+        raw = str(self.config.get("sync_priority", "normal") or "normal").strip().lower()
+        return raw if raw in VALID_SYNC_PRIORITIES else "normal"
+
+    @sync_priority.setter
+    def sync_priority(self, value: str) -> None:
+        clean = str(value or "normal").strip().lower()
+        self.config["sync_priority"] = clean if clean in VALID_SYNC_PRIORITIES else "normal"
+        self.save_config()
+
+    @property
+    def sync_priority_weight(self) -> int:
+        return SYNC_PRIORITY_WEIGHTS.get(self.sync_priority, 1)
 
     @property
     def organization_mode(self) -> str:
@@ -187,6 +215,14 @@ class GalleryFolder:
                     pass
             print(f"[Folder] Erro ao salvar config de {self.path.name}: {e}")
 
+    def get_active_source_urls(self) -> list[str]:
+        """Returns URLs of sources currently enabled for download & verification."""
+        return [
+            str(s.get("url") or "").strip()
+            for s in self.sources
+            if s.get("enabled", True) and str(s.get("url") or "").strip()
+        ]
+
     def add_source(self, url: str) -> bool:
         clean_url = url.strip()
         if not clean_url:
@@ -199,11 +235,74 @@ class GalleryFolder:
         self.sources.append({
             "url": clean_url,
             "status": "OK",
+            "enabled": True,
             "last_checked": None,
-            "added_at": datetime.now().isoformat()
+            "added_at": datetime.now().isoformat(),
         })
         self.save_config()
         return True
+
+    def add_sources_bulk(self, urls: list[str]) -> int:
+        """Adds multiple unique non-empty URLs in one atomic config write."""
+        existing = {s.get("url", "") for s in self.sources}
+        added = 0
+        now_iso = datetime.now().isoformat()
+        for raw in urls:
+            clean = str(raw or "").strip()
+            if not clean or clean in existing:
+                continue
+            existing.add(clean)
+            self.sources.append({
+                "url": clean,
+                "status": "OK",
+                "enabled": True,
+                "last_checked": None,
+                "added_at": now_iso,
+            })
+            added += 1
+        if added > 0:
+            self.save_config()
+        return added
+
+    def set_source_enabled(self, url: str, enabled: bool) -> bool:
+        clean_url = url.strip()
+        for src in self.sources:
+            if src.get("url") == clean_url:
+                if bool(src.get("enabled", True)) == bool(enabled):
+                    return True
+                src["enabled"] = bool(enabled)
+                self.save_config()
+                return True
+        return False
+
+    def move_source(self, url: str, delta: int) -> bool:
+        clean_url = url.strip()
+        sources = self.config.get("sources", [])
+        idx = next((i for i, s in enumerate(sources) if s.get("url") == clean_url), -1)
+        if idx < 0:
+            return False
+        target_idx = idx + int(delta)
+        if not (0 <= target_idx < len(sources)) or target_idx == idx:
+            return False
+        sources[idx], sources[target_idx] = sources[target_idx], sources[idx]
+        self.save_config()
+        return True
+
+    def edit_source(self, old_url: str, new_url: str) -> bool:
+        clean_old = old_url.strip()
+        clean_new = new_url.strip()
+        if not clean_new:
+            return False
+        sources = self.config.get("sources", [])
+        if clean_new != clean_old and any(s.get("url") == clean_new for s in sources):
+            return False
+        for src in sources:
+            if src.get("url") == clean_old:
+                src["url"] = clean_new
+                src["status"] = "OK"
+                self.save_config()
+                return True
+        return False
 
     def remove_source(self, url: str) -> bool:
         clean_url = url.strip()
@@ -221,6 +320,7 @@ class GalleryFolder:
         base_stats["sources_count"] = len(self.sources)
         base_stats["auto_sync_enabled"] = self.auto_sync_enabled
         base_stats["cooldown_minutes"] = self.cooldown_minutes
+        base_stats["sync_priority"] = self.sync_priority
         base_stats["organization_mode"] = self.organization_mode
         return base_stats
 

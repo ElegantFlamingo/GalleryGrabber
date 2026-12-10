@@ -1,0 +1,220 @@
+"""
+Tests for upgraded Source Links management UI and per-folder Verification/Sync Priority.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import os
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+import pytest
+from PySide6 import QtCore, QtWidgets
+
+from gallery_grabber.core.config import AppConfig
+from gallery_grabber.core.downloader import GalleryDLDownloader
+from gallery_grabber.core.folder import GalleryFolder, create_gallery_folder
+from gallery_grabber.core.queue_manager import DownloadQueueManager
+from gallery_grabber.core.verifier import GalleryDLVerifier
+from gallery_grabber.ui.folder_settings_dialog import FolderSettingsDialog
+from gallery_grabber.ui.main_window import MainWindow
+from gallery_grabber.ui.source_row_widget import BulkAddSourcesDialog, SourceRowWidget, format_relative_check_time
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    app = QtWidgets.QApplication.instance()
+    if app is None:
+        app = QtWidgets.QApplication([])
+    return app
+
+
+def test_folder_sources_bulk_pause_reorder_edit_and_priority(tmp_path):
+    lib = tmp_path / "SrcPrioLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "ArtistX", ["https://www.pixiv.net/users/1"])
+
+    assert folder.sync_priority == "normal"
+    assert folder.sync_priority_weight == 1
+    assert folder.get_active_source_urls() == ["https://www.pixiv.net/users/1"]
+
+    added = folder.add_sources_bulk([
+        "https://www.pixiv.net/users/1",  # duplicate skipped
+        "https://x.com/artist_x/media",
+        "https://danbooru.donmai.us/posts?tags=artist_x",
+    ])
+    assert added == 2
+    assert len(folder.sources) == 3
+
+    # Reorder: move Danbooru up one slot
+    assert folder.move_source("https://danbooru.donmai.us/posts?tags=artist_x", -1) is True
+    assert [s["url"] for s in folder.sources] == [
+        "https://www.pixiv.net/users/1",
+        "https://danbooru.donmai.us/posts?tags=artist_x",
+        "https://x.com/artist_x/media",
+    ]
+    assert folder.move_source("https://www.pixiv.net/users/1", -1) is False
+
+    # Pause X/Twitter source
+    assert folder.set_source_enabled("https://x.com/artist_x/media", False) is True
+    assert folder.get_active_source_urls() == [
+        "https://www.pixiv.net/users/1",
+        "https://danbooru.donmai.us/posts?tags=artist_x",
+    ]
+
+    # Edit source URL in-place keeping paused state
+    assert folder.edit_source("https://x.com/artist_x/media", "https://x.com/artist_new/media") is True
+    reloaded = GalleryFolder(folder.path)
+    assert reloaded.sources[2]["url"] == "https://x.com/artist_new/media"
+    assert reloaded.sources[2]["enabled"] is False
+
+    # Sync priority persistence & validation
+    reloaded.sync_priority = "high"
+    assert GalleryFolder(folder.path).sync_priority == "high"
+    assert GalleryFolder(folder.path).sync_priority_weight == 0
+
+    reloaded.sync_priority = "invalid_value"
+    assert reloaded.sync_priority == "normal"
+
+
+def test_downloader_and_verifier_respect_active_sources_only(tmp_path, monkeypatch):
+    lib = tmp_path / "ActiveSrcLib"
+    lib.mkdir()
+    folder = create_gallery_folder(
+        lib,
+        "MixedSources",
+        ["https://www.pixiv.net/users/11", "https://x.com/paused_user/media"],
+    )
+    folder.set_source_enabled("https://x.com/paused_user/media", False)
+
+    dl = GalleryDLDownloader()
+    ver = GalleryDLVerifier()
+
+    started_dl_cmds: list[list[str]] = []
+    started_ver_cmds: list[list[str]] = []
+    monkeypatch.setattr(QtCore.QProcess, "start", lambda _self, _exe, args: started_dl_cmds.append(list(args)))
+    dl.start_download(folder)
+    assert len(started_dl_cmds) == 1
+    assert any("pixiv.net/users/11" in a for a in started_dl_cmds[0])
+    assert dl.queue == []  # paused X source was NOT queued
+
+    monkeypatch.setattr(QtCore.QProcess, "start", lambda _self, _exe, args: started_ver_cmds.append(list(args)))
+    ver.start_scan(folder, mode="check_new")
+    assert len(started_ver_cmds) == 1
+    assert any("pixiv.net/users/11" in a for a in started_ver_cmds[0])
+    assert ver.queue == []
+
+
+def test_queue_manager_dispatches_high_priority_folders_first(tmp_path, monkeypatch):
+    lib = tmp_path / "QueuePrioLib"
+    lib.mkdir()
+    f_low = create_gallery_folder(lib, "LowFolder", ["https://example.org/low"])
+    f_low.sync_priority = "low"
+    f_norm = create_gallery_folder(lib, "NormalFolder", ["https://example.org/norm"])
+    f_norm.sync_priority = "normal"
+    f_high = create_gallery_folder(lib, "HighFolder", ["https://example.org/high"])
+    f_high.sync_priority = "high"
+
+    dl = GalleryDLDownloader()
+    dispatched: list[str] = []
+    monkeypatch.setattr(
+        dl,
+        "start_download",
+        lambda folder, **_kw: dispatched.append(folder.title),
+    )
+
+    qm = DownloadQueueManager(dl)
+    qm.pause_queue()
+    qm.enqueue(f_low)
+    qm.enqueue(f_norm)
+    qm.enqueue(f_high)
+
+    assert [j.folder.title for j in qm.jobs] == ["HighFolder", "NormalFolder", "LowFolder"]
+
+    qm.resume_queue()
+    assert dispatched == ["HighFolder"]
+
+
+def test_auto_sync_due_orders_by_priority_then_oldest_checked(qapp, tmp_path, monkeypatch):
+    lib = tmp_path / "AutoSyncPrioLib"
+    lib.mkdir()
+    cfg = AppConfig(tmp_path / "auto_prio_cfg.json")
+    cfg.default_folder = lib
+    cfg.minimize_to_tray = False
+
+    now = datetime.now()
+    f_normal_old = create_gallery_folder(lib, "ANormalOld", ["https://example.org/1"], auto_sync=True, cooldown_minutes=15)
+    f_normal_old.config["last_auto_sync"] = (now - timedelta(hours=5)).isoformat()
+    f_normal_old.save_config()
+
+    f_high_recent = create_gallery_folder(lib, "BHighDue", ["https://example.org/2"], auto_sync=True, cooldown_minutes=15)
+    f_high_recent.sync_priority = "high"
+    f_high_recent.config["last_auto_sync"] = (now - timedelta(hours=1)).isoformat()
+    f_high_recent.save_config()
+
+    f_high_paused = create_gallery_folder(lib, "CHighPaused", ["https://example.org/3"], auto_sync=True, cooldown_minutes=15)
+    f_high_paused.sync_priority = "high"
+    f_high_paused.set_source_enabled("https://example.org/3", False)
+
+    win = MainWindow(config=cfg)
+    started_folders: list[str] = []
+    monkeypatch.setattr(win, "start_folder_download", lambda folder, **_kw: started_folders.append(folder.title))
+
+    win._check_auto_sync_due()
+    assert started_folders == ["BHighDue"]
+    win.close()
+
+
+def test_source_row_widgets_bulk_dialog_and_priority_ui(qapp, qtbot, tmp_path):
+    lib = tmp_path / "SrcUiLib"
+    lib.mkdir()
+    folder = create_gallery_folder(
+        lib,
+        "RichSources",
+        ["https://www.pixiv.net/users/42", "https://x.com/artist42/media"],
+    )
+
+    assert format_relative_check_time(None) == "Nunca verificado"
+    assert format_relative_check_time((datetime.now() - timedelta(minutes=12)).isoformat()) == "Há 12 min"
+
+    bulk = BulkAddSourcesDialog()
+    qtbot.addWidget(bulk)
+    bulk.urls_edit.setPlainText("https://danbooru.donmai.us/posts?tags=test\ninvalid_url\nhttps://danbooru.donmai.us/posts?tags=test")
+    assert bulk.valid_urls() == ["https://danbooru.donmai.us/posts?tags=test"]
+    assert "1 URL(s) válida(s)" in bulk.lbl_summary.text()
+    bulk.close()
+
+    dlg = FolderSettingsDialog(folder)
+    qtbot.addWidget(dlg)
+    assert dlg.sources_list.count() == 2
+
+    row0 = dlg.sources_list.itemWidget(dlg.sources_list.item(0))
+    row1 = dlg.sources_list.itemWidget(dlg.sources_list.item(1))
+    assert isinstance(row0, SourceRowWidget)
+    assert isinstance(row1, SourceRowWidget)
+    assert row0.btn_up.isEnabled() is False
+    assert row1.btn_down.isEnabled() is False
+
+    # Move row1 up via button click
+    row1.btn_up.click()
+    assert [s["url"] for s in folder.sources] == [
+        "https://x.com/artist42/media",
+        "https://www.pixiv.net/users/42",
+    ]
+
+    # Pause top source and ensure single download emits cleanly
+    row_top = dlg.sources_list.itemWidget(dlg.sources_list.item(0))
+    row_top.btn_toggle.click()
+    assert folder.sources[0]["enabled"] is False
+
+    single_reqs: list[str] = []
+    dlg.single_url_download_requested.connect(lambda _f, u: single_reqs.append(u))
+    row_second = dlg.sources_list.itemWidget(dlg.sources_list.item(1))
+    row_second.btn_download_one.click()
+    assert single_reqs == ["https://www.pixiv.net/users/42"]
+
+    # Priority combo updates folder sync_priority
+    high_idx = dlg.combo_priority.findData("high")
+    dlg.combo_priority.setCurrentIndex(high_idx)
+    assert folder.sync_priority == "high"
+    dlg.close()

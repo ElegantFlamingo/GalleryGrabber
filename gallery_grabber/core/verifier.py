@@ -118,7 +118,10 @@ class GalleryDLVerifier(QtCore.QObject):
             self.folder.db.sync_disk_files(self.folder.path)
 
         if urls is None:
-            raw_urls = [s.get("url", "") for s in folder.sources]
+            if hasattr(folder, "get_active_source_urls"):
+                raw_urls = folder.get_active_source_urls()
+            else:
+                raw_urls = [s.get("url", "") for s in folder.sources]
         else:
             raw_urls = urls
 

@@ -534,6 +534,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.left_sidebar.folder_sync_tags_requested.connect(self.start_sync_tags)
         self.left_sidebar.folder_duplicates_requested.connect(self.open_duplicates_dialog)
         self.left_sidebar.folder_settings_requested.connect(self.open_folder_settings_dialog)
+        self.left_sidebar.folder_priority_changed.connect(self.set_folder_sync_priority)
         self.left_sidebar.folder_rename_requested.connect(self.rename_gallery)
         self.left_sidebar.folder_delete_requested.connect(lambda f: self.delete_gallery(f, delete_from_disk=False))
         self.left_sidebar.folder_delete_from_disk_requested.connect(
@@ -668,6 +669,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.explorer.gallery_delete_requested.connect(lambda f: self.delete_gallery(f, delete_from_disk=False))
         self.explorer.gallery_delete_from_disk_requested.connect(lambda f: self.delete_gallery(f, delete_from_disk=True))
         self.explorer.gallery_settings_requested.connect(self.open_folder_settings_dialog)
+        self.explorer.gallery_priority_changed.connect(self.set_folder_sync_priority)
         self.explorer.download_requested.connect(self.start_folder_download)
         self.explorer.sync_tags_requested.connect(self.start_sync_tags)
         self.explorer.folder_deselected.connect(self.on_folder_deselected)
@@ -1551,6 +1553,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         dialog = FolderSettingsDialog(target, parent=self, config=self.config)
         dialog.download_requested.connect(self.start_folder_download)
+        dialog.single_url_download_requested.connect(lambda f, u: self.start_folder_download(f, urls=[u]))
         dialog.check_new_requested.connect(self.start_check_new)
         dialog.rescan_missing_requested.connect(self.start_rescan_missing)
         dialog.folder_updated.connect(self.on_folder_updated)
@@ -1615,11 +1618,19 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.current_folder is not None and bool(self.explorer.selected_archive_keys)
             ),
         )
+        if hasattr(self, "left_sidebar"):
+            self.left_sidebar.set_folders(self.folders, self.current_folder)
         if self.current_folder is None:
             self.load_galleries()
         else:
             self.explorer.invalidate_library_cache(folder)
             self.update_library_counts_and_footer()
+
+    def set_folder_sync_priority(self, folder: GalleryFolder, priority: str) -> None:
+        if folder is None:
+            return
+        folder.sync_priority = priority
+        self.on_folder_updated(folder)
 
     def on_navigation_changed(self, crumbs: list[str]) -> None:
         self.address_bar.setUpdatesEnabled(False)
@@ -2297,8 +2308,16 @@ class MainWindow(QtWidgets.QMainWindow):
             return
 
         now = datetime.now()
+        due_candidates: list[tuple[tuple[int, float, str], GalleryFolder]] = []
         for folder in self.folders:
-            if not folder.auto_sync_enabled or not folder.sources:
+            if not folder.auto_sync_enabled:
+                continue
+            active_urls = (
+                folder.get_active_source_urls()
+                if hasattr(folder, "get_active_source_urls")
+                else [s.get("url", "") for s in folder.sources]
+            )
+            if not active_urls:
                 continue
 
             timestamps: list[datetime] = []
@@ -2316,27 +2335,43 @@ class MainWindow(QtWidgets.QMainWindow):
                     except ValueError:
                         pass
 
+            latest_epoch = 0.0
             if timestamps:
                 latest = max(timestamps)
                 if (now - latest).total_seconds() < folder.cooldown_minutes * 60:
                     continue
+                latest_epoch = latest.timestamp()
 
-            folder.config["last_auto_sync"] = now.isoformat()
-            folder.save_config()
-            self.inspector.append_log(f"[Auto-Sync] Iniciando sincronização automática de '{folder.title}'...")
-            self.start_folder_download(folder, source_label="Auto-Sync")
+            prio_weight = getattr(folder, "sync_priority_weight", 1)
+            due_candidates.append(((prio_weight, latest_epoch, folder.title.lower()), folder))
+
+        if not due_candidates:
             return
+        due_candidates.sort(key=lambda item: item[0])
+        chosen_folder = due_candidates[0][1]
+        chosen_folder.config["last_auto_sync"] = now.isoformat()
+        chosen_folder.save_config()
+        self.inspector.append_log(f"[Auto-Sync] Iniciando sincronização automática de '{chosen_folder.title}'...")
+        self.start_folder_download(chosen_folder, source_label="Auto-Sync")
 
-    def start_folder_download(self, folder: GalleryFolder | None = None, source_label: str = "Manual") -> None:
+    def start_folder_download(
+        self,
+        folder: GalleryFolder | None = None,
+        source_label: str = "Manual",
+        urls: list[str] | None = None,
+    ) -> None:
         target = folder or self.current_folder
         if not target:
             return
         if not target.sources:
             self.inspector.append_log("[Aviso] Adicione pelo menos um link source nesta pasta para baixar.")
             return
+        if urls is None and hasattr(target, "get_active_source_urls") and not target.get_active_source_urls():
+            self.inspector.append_log("[Aviso] Todos os links desta pasta estão pausados.")
+            return
         self.inspector.set_downloading_state(True)
         self.lbl_footer_engine.setText("● gallery-dl integrado • Baixando...")
-        self.queue_manager.enqueue(target, source_label=source_label)
+        self.queue_manager.enqueue(target, urls=urls, source_label=source_label)
 
     def stop_folder_download(self) -> None:
         if hasattr(self, "queue_manager") and self.queue_manager.active_job is not None:

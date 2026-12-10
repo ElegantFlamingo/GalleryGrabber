@@ -199,7 +199,10 @@ class GalleryDLDownloader(QtCore.QObject):
         self.global_excluded_tags = list(global_excluded_tags or [])
 
         if urls is None:
-            raw_urls = [s.get("url", "") for s in folder.sources]
+            if hasattr(folder, "get_active_source_urls"):
+                raw_urls = folder.get_active_source_urls()
+            else:
+                raw_urls = [s.get("url", "") for s in folder.sources]
         else:
             raw_urls = urls
 

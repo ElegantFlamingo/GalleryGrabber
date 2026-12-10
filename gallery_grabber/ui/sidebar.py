@@ -23,6 +23,7 @@ class LibrarySidebarWidget(QtWidgets.QFrame):
     folder_sync_tags_requested = QtCore.Signal(object)
     folder_duplicates_requested = QtCore.Signal(object)
     folder_settings_requested = QtCore.Signal(object)
+    folder_priority_changed = QtCore.Signal(object, str)
     folder_rename_requested = QtCore.Signal(object)
     folder_delete_requested = QtCore.Signal(object)
     folder_delete_from_disk_requested = QtCore.Signal(object)
@@ -169,7 +170,10 @@ class LibrarySidebarWidget(QtWidgets.QFrame):
 
     def set_folders(self, folders: list, active_folder=None) -> None:
         new_paths = [f.path.resolve() for f in folders]
-        new_titles = [f.title for f in folders]
+        new_titles = [
+            f"{f.title} ★" if getattr(f, "sync_priority", "normal") == "high" else f.title
+            for f in folders
+        ]
         if (
             self._folder_buttons
             and new_paths == self._folder_paths
@@ -189,15 +193,16 @@ class LibrarySidebarWidget(QtWidgets.QFrame):
 
         active_path = active_folder.path.resolve() if active_folder is not None else None
         fm = self.fontMetrics()
-        for f, fpath in zip(folders, new_paths):
-            elided = fm.elidedText(f.title, QtCore.Qt.TextElideMode.ElideRight, 152)
+        for f, fpath, disp_title in zip(folders, new_paths, new_titles):
+            elided = fm.elidedText(disp_title, QtCore.Qt.TextElideMode.ElideRight, 152)
             btn = QtWidgets.QPushButton(elided, self._folders_container)
             btn.setObjectName("sidebarNavItem")
             btn.setIcon(get_icon("folder", size=15))
             btn.setCheckable(True)
             btn.setChecked(active_path is not None and fpath == active_path)
             btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip(f.title)
+            is_high = getattr(f, "sync_priority", "normal") == "high"
+            btn.setToolTip(f"{f.title} ({tr('Prioridade: Alta')})" if is_high else f.title)
             btn.clicked.connect(lambda _checked=False, target=f: self.folder_clicked.emit(target))
             btn.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
             btn.customContextMenuRequested.connect(
@@ -213,6 +218,16 @@ class LibrarySidebarWidget(QtWidgets.QFrame):
         tags_act = menu.addAction(get_icon("tag"), "Importar Tags dos Sites")
         dup_act = menu.addAction(get_icon("copy"), "Detectar Duplicatas nesta Pasta")
         cfg_act = menu.addAction(get_icon("settings"), "Configurações da Pasta")
+
+        prio_menu = menu.addMenu(get_icon("star"), "Prioridade de Verificação")
+        prio_actions: dict[object, str] = {}
+        cur_prio = getattr(folder, "sync_priority", "normal")
+        for p_key, p_label in (("high", "Alta"), ("normal", "Normal"), ("low", "Baixa")):
+            act = prio_menu.addAction(p_label)
+            act.setCheckable(True)
+            act.setChecked(cur_prio == p_key)
+            prio_actions[act] = p_key
+
         menu.addSeparator()
         rename_act = menu.addAction(get_icon("edit"), "Renomear Galeria")
         remove_act = menu.addAction(get_icon("close"), "Remover da Biblioteca")
@@ -229,6 +244,8 @@ class LibrarySidebarWidget(QtWidgets.QFrame):
             self.folder_duplicates_requested.emit(folder)
         elif chosen == cfg_act:
             self.folder_settings_requested.emit(folder)
+        elif chosen in prio_actions:
+            self.folder_priority_changed.emit(folder, prio_actions[chosen])
         elif chosen == rename_act:
             self.folder_rename_requested.emit(folder)
         elif chosen == remove_act:

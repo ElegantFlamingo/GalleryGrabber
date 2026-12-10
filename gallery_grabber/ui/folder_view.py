@@ -554,6 +554,7 @@ class FolderCard(QtWidgets.QFrame):
     delete_requested = QtCore.Signal(object)
     delete_from_disk_requested = QtCore.Signal(object)
     settings_requested = QtCore.Signal(object)
+    priority_changed = QtCore.Signal(object, str)
     download_requested = QtCore.Signal(object)
     sync_tags_requested = QtCore.Signal(object)
     duplicates_requested = QtCore.Signal(object)
@@ -818,6 +819,16 @@ class FolderCard(QtWidgets.QFrame):
         tags_act = menu.addAction(get_icon("tag"), "Importar Tags dos Sites")
         dup_act = menu.addAction(get_icon("copy"), "Detectar Duplicatas nesta Pasta")
         cfg_act = menu.addAction(get_icon("settings"), "Configurações da Pasta")
+
+        prio_menu = menu.addMenu(get_icon("star"), "Prioridade de Verificação")
+        prio_actions: dict[object, str] = {}
+        cur_prio = getattr(self.folder, "sync_priority", "normal")
+        for p_key, p_label in (("high", "Alta"), ("normal", "Normal"), ("low", "Baixa")):
+            act = prio_menu.addAction(p_label)
+            act.setCheckable(True)
+            act.setChecked(cur_prio == p_key)
+            prio_actions[act] = p_key
+
         menu.addSeparator()
         rename_act = menu.addAction(get_icon("edit"), "Renomear Galeria")
         remove_label = (
@@ -846,6 +857,8 @@ class FolderCard(QtWidgets.QFrame):
             self.duplicates_requested.emit(self.folder)
         elif chosen == cfg_act:
             self.settings_requested.emit(self.folder)
+        elif chosen in prio_actions:
+            self.priority_changed.emit(self.folder, prio_actions[chosen])
         elif chosen == rename_act:
             self.rename_requested.emit(self.folder)
         elif chosen == remove_act:
@@ -1414,6 +1427,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
     gallery_delete_requested = QtCore.Signal(object)  # GalleryFolder
     gallery_delete_from_disk_requested = QtCore.Signal(object)  # GalleryFolder
     gallery_settings_requested = QtCore.Signal(object)  # GalleryFolder
+    gallery_priority_changed = QtCore.Signal(object, str)  # GalleryFolder, priority
     download_requested = QtCore.Signal(object)          # GalleryFolder
     sync_tags_requested = QtCore.Signal(object)         # GalleryFolder
     folder_duplicates_requested = QtCore.Signal(object) # GalleryFolder
@@ -2628,6 +2642,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
                 card.delete_requested.connect(self.gallery_delete_requested.emit)
                 card.delete_from_disk_requested.connect(self.gallery_delete_from_disk_requested.emit)
                 card.settings_requested.connect(self.gallery_settings_requested.emit)
+                card.priority_changed.connect(self.gallery_priority_changed.emit)
                 card.download_requested.connect(self.download_requested.emit)
                 card.sync_tags_requested.connect(self.sync_tags_requested.emit)
                 card.duplicates_requested.connect(self.folder_duplicates_requested.emit)

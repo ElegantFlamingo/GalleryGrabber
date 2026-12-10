@@ -9,7 +9,7 @@ from PySide6 import QtCore, QtWidgets
 
 from gallery_grabber.core.config import AppConfig
 from gallery_grabber.core.downloader import validate_url
-from gallery_grabber.core.folder import GalleryFolder
+from gallery_grabber.core.folder import SYNC_PRIORITY_LEVELS, GalleryFolder
 from gallery_grabber.core.i18n import tr
 from gallery_grabber.core.operations import delete_media_items
 from gallery_grabber.core.tags import COMMON_TAG_FILTER_PRESETS
@@ -21,6 +21,7 @@ from gallery_grabber.ui.dialog_chrome import run_non_modal_dialog, setup_framele
 from gallery_grabber.ui.icons import get_icon, get_pixmap
 from gallery_grabber.ui.inspector import format_bytes
 from gallery_grabber.ui.new_folder import CooldownComboBox, OrganizationComboBox
+from gallery_grabber.ui.source_row_widget import BulkAddSourcesDialog, SourceRowWidget
 from gallery_grabber.ui.tag_filter_widgets import TagChipEditor
 from gallery_grabber.ui.theme import get_accent_color
 from gallery_grabber.ui.twitter_options import TwitterOptionsWidget
@@ -34,6 +35,7 @@ class FolderSettingsDialog(QtWidgets.QDialog):
     """Modal settings & quick-actions sheet for a single GalleryFolder."""
 
     download_requested = QtCore.Signal(object)
+    single_url_download_requested = QtCore.Signal(object, str)
     check_new_requested = QtCore.Signal(object)
     rescan_missing_requested = QtCore.Signal(object)
     folder_updated = QtCore.Signal(object)
@@ -153,7 +155,14 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         src_layout.addLayout(src_header)
 
         self.sources_list = QtWidgets.QListWidget(sources_tab)
-        self.sources_list.setMinimumHeight(180)
+        self.sources_list.setMinimumHeight(230)
+        self.sources_list.setSpacing(6)
+        self.sources_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
+        self.sources_list.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.sources_list.setStyleSheet(
+            "QListWidget { background: transparent; border: none; } "
+            "QListWidget::item { padding: 0px; margin: 0px; border: none; background: transparent; }"
+        )
         self.sources_list.setToolTip("Clique com o botão direito para editar, copiar ou remover um link")
         self.sources_list.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.sources_list.customContextMenuRequested.connect(self._on_sources_context_menu)
@@ -197,6 +206,21 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         cd_row.addStretch()
         self.cooldown_container.setVisible(False)
         sc_layout.addWidget(self.cooldown_container)
+
+        prio_row = QtWidgets.QHBoxLayout()
+        prio_row.setContentsMargins(0, 4, 0, 0)
+        prio_row.setSpacing(10)
+        prio_lbl = QtWidgets.QLabel("Prioridade de Verificação:", sync_card)
+        prio_lbl.setObjectName("mutedLabel")
+        prio_row.addWidget(prio_lbl)
+
+        self.combo_priority = QtWidgets.QComboBox(sync_card)
+        self.combo_priority.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        for p_key, p_label in SYNC_PRIORITY_LEVELS:
+            self.combo_priority.addItem(tr(p_label), p_key)
+        self.combo_priority.currentIndexChanged.connect(self._on_priority_changed)
+        prio_row.addWidget(self.combo_priority, stretch=1)
+        sc_layout.addLayout(prio_row)
 
         self.org_container = QtWidgets.QWidget(sync_card)
         org_layout = QtWidgets.QHBoxLayout(self.org_container)
@@ -347,10 +371,10 @@ class FolderSettingsDialog(QtWidgets.QDialog):
             else:
                 self.lbl_created_at.setText("")
 
-            has_sources = bool(self.folder.sources)
-            self.btn_download.setEnabled(has_sources)
-            self.btn_check_new.setEnabled(has_sources)
-            self.btn_rescan.setEnabled(has_sources)
+            has_active_sources = bool(self.folder.get_active_source_urls())
+            self.btn_download.setEnabled(has_active_sources)
+            self.btn_check_new.setEnabled(has_active_sources)
+            self.btn_rescan.setEnabled(has_active_sources)
 
             source_urls = [s.get("url", "") for s in self.folder.sources]
             show_chapter = any_url_supports_chapter_organization(source_urls)
@@ -362,6 +386,9 @@ class FolderSettingsDialog(QtWidgets.QDialog):
             self.spin_cooldown.setValue(self.folder.cooldown_minutes)
             self.spin_cooldown.setEnabled(bool(self.folder.auto_sync_enabled))
             self.cooldown_container.setVisible(bool(self.folder.auto_sync_enabled))
+            p_idx = self.combo_priority.findData(self.folder.sync_priority)
+            if p_idx >= 0:
+                self.combo_priority.setCurrentIndex(p_idx)
             self.combo_org.setValue(self.folder.organization_mode)
 
             tag_counts = self.folder.db.get_tag_counts()
@@ -384,14 +411,28 @@ class FolderSettingsDialog(QtWidgets.QDialog):
                 )
 
             self.sources_list.clear()
-            status_icons = {"OK": "🟢", "ERROR": "🔴", "PARTIAL": "⏸️"}
-            for s in self.folder.sources:
+            favicons_dir = getattr(self.config, "favicons_dir", None) if self.config is not None else None
+            total_sources = len(self.folder.sources)
+            for idx, s in enumerate(self.folder.sources):
                 url = s.get("url", "")
-                status = s.get("status", "OK")
-                item = QtWidgets.QListWidgetItem(f"{status_icons.get(status, '⏳')} {url}")
+                item = QtWidgets.QListWidgetItem(self.sources_list)
                 item.setData(QtCore.Qt.ItemDataRole.UserRole, url)
-                item.setToolTip(f"{url}\nStatus: {status}")
-                self.sources_list.addItem(item)
+                item.setToolTip(url)
+                row_w = SourceRowWidget(
+                    s,
+                    index=idx,
+                    total=total_sources,
+                    favicons_dir=favicons_dir,
+                    parent=self.sources_list,
+                )
+                row_w.move_up_requested.connect(lambda u: self._on_move_url(u, -1))
+                row_w.move_down_requested.connect(lambda u: self._on_move_url(u, 1))
+                row_w.toggle_enabled_requested.connect(self._on_toggle_url_enabled)
+                row_w.download_single_requested.connect(self._on_download_single_url)
+                row_w.edit_requested.connect(lambda u: self._on_edit_url(u))
+                row_w.remove_requested.connect(lambda u: self._on_remove_url(u))
+                item.setSizeHint(row_w.sizeHint())
+                self.sources_list.setItemWidget(item, row_w)
         finally:
             self._block_sync = False
         self.adjustSize()
@@ -407,6 +448,13 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         if not self._block_sync:
             self.folder.cooldown_minutes = value
             self.folder_updated.emit(self.folder)
+
+    def _on_priority_changed(self) -> None:
+        if not self._block_sync and hasattr(self, "combo_priority"):
+            prio = str(self.combo_priority.currentData() or "normal")
+            if prio != self.folder.sync_priority:
+                self.folder.sync_priority = prio
+                self.folder_updated.emit(self.folder)
 
     def _on_organization_changed(self, mode: str) -> None:
         if not self._block_sync:
@@ -533,19 +581,29 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         return str(val) if val else None
 
     def _on_add_url(self) -> None:
-        text, ok = QtWidgets.QInputDialog.getText(self, "Adicionar Link de Origem", "URL da galeria / perfil:")
-        if ok and text.strip():
-            try:
-                clean = validate_url(text.strip())
-            except ValueError as e:
-                QtWidgets.QMessageBox.warning(self, "URL Inválida", str(e))
-                return
-            if self.folder.add_source(clean):
+        dlg = BulkAddSourcesDialog(parent=self)
+        if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+            urls = dlg.valid_urls()
+            if urls and self.folder.add_sources_bulk(urls) > 0:
                 self._load_folder_state()
                 self.folder_updated.emit(self.folder)
 
-    def _on_edit_url(self) -> None:
-        url = self._selected_source_url()
+    def _on_move_url(self, url: str, delta: int) -> None:
+        if self.folder.move_source(url, delta):
+            self._load_folder_state()
+            self.folder_updated.emit(self.folder)
+
+    def _on_toggle_url_enabled(self, url: str, enabled: bool) -> None:
+        if self.folder.set_source_enabled(url, enabled):
+            self._load_folder_state()
+            self.folder_updated.emit(self.folder)
+
+    def _on_download_single_url(self, url: str) -> None:
+        self.accept()
+        self.single_url_download_requested.emit(self.folder, url)
+
+    def _on_edit_url(self, target_url: str | None = None) -> None:
+        url = target_url or self._selected_source_url()
         if not url:
             return
         new_url, ok = QtWidgets.QInputDialog.getText(self, "Editar Link de Origem", "URL:", text=url)
@@ -558,13 +616,12 @@ class FolderSettingsDialog(QtWidgets.QDialog):
             if any(s.get("url") == clean for s in self.folder.sources):
                 QtWidgets.QMessageBox.information(self, "Link Duplicado", "Esta URL já está cadastrada.")
                 return
-            self.folder.remove_source(url)
-            self.folder.add_source(clean)
-            self._load_folder_state()
-            self.folder_updated.emit(self.folder)
+            if self.folder.edit_source(url, clean):
+                self._load_folder_state()
+                self.folder_updated.emit(self.folder)
 
-    def _on_remove_url(self) -> None:
-        url = self._selected_source_url()
+    def _on_remove_url(self, target_url: str | None = None) -> None:
+        url = target_url or self._selected_source_url()
         if not url:
             return
         confirm = QtWidgets.QMessageBox.question(

@@ -47,6 +47,7 @@ class DownloadJob:
     error_message: str = ""
     created_at: str = field(default_factory=lambda: datetime.now().strftime("%H:%M:%S"))
     retry_after: float = 0.0
+    priority: int = 1
 
 
 def extract_primary_domain(folder: GalleryFolder, urls: list[str] | None = None) -> str:
@@ -135,6 +136,7 @@ class DownloadQueueManager(QtCore.QObject):
         if existing is not None:
             return existing
 
+        prio = int(getattr(folder, "sync_priority_weight", 1))
         job = DownloadJob(
             job_id=uuid.uuid4().hex[:10],
             folder=folder,
@@ -144,8 +146,14 @@ class DownloadQueueManager(QtCore.QObject):
             source_label=source_label,
             domain=extract_primary_domain(folder, urls),
             status="paused" if self.is_paused else "queued",
+            priority=prio,
         )
-        self.jobs.append(job)
+        insert_idx = len(self.jobs)
+        for idx, existing_job in enumerate(self.jobs):
+            if existing_job.status in self._PENDING_STATES and existing_job.priority > prio:
+                insert_idx = idx
+                break
+        self.jobs.insert(insert_idx, job)
         self.log_received.emit(f"[Fila] Adicionado '{folder.title}' ({source_label}).")
         self.queue_changed.emit()
         self.dispatch_next()
@@ -192,9 +200,14 @@ class DownloadQueueManager(QtCore.QObject):
         has_rate_limited = False
         chosen: DownloadJob | None = None
 
-        for job in self.jobs:
-            if job.status not in self._PENDING_STATES:
-                continue
+        pending = [
+            (idx, job)
+            for idx, job in enumerate(self.jobs)
+            if job.status in self._PENDING_STATES
+        ]
+        pending.sort(key=lambda pair: (pair[1].priority, pair[0]))
+
+        for _idx, job in pending:
             cooldown_until = self._domain_cooldowns.get(job.domain, 0.0) if job.domain else 0.0
             if cooldown_until > now:
                 job.status = "rate_limited"
