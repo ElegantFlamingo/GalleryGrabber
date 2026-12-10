@@ -1009,6 +1009,9 @@ def _create_fallback_badge_icon(domain: str, site_name: str) -> QtGui.QImage:
     return img
 
 
+_FAVICON_MEM_CACHE: dict[tuple[str, int], QtGui.QImage] = {}
+
+
 def get_or_create_site_favicon(
     domain: str,
     site_name: str,
@@ -1016,7 +1019,7 @@ def get_or_create_site_favicon(
     fetch_remote: bool = False,
 ) -> QtGui.QImage:
     """
-    Returns a 32x32 QImage favicon for `domain`, checking local disk cache first,
+    Returns a 32x32 QImage favicon for `domain`, checking in-memory and disk cache first,
     optionally fetching `https://{domain}/favicon.ico` (SSRF-safe),
     and falling back to a crisp generated monogram badge.
     """
@@ -1026,13 +1029,25 @@ def get_or_create_site_favicon(
     cache_path = favicons_dir / f"{safe_dom}.png"
 
     if cache_path.is_file():
+        try:
+            mtime_ns = cache_path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        mem_key = (str(cache_path), mtime_ns)
+        cached = _FAVICON_MEM_CACHE.get(mem_key)
+        if cached is not None and not cached.isNull():
+            return cached
         img = QtGui.QImage(str(cache_path))
         if not img.isNull():
-            return img.scaled(
+            scaled = img.scaled(
                 32, 32,
                 QtCore.Qt.AspectRatioMode.KeepAspectRatio,
                 QtCore.Qt.TransformationMode.SmoothTransformation,
             )
+            if len(_FAVICON_MEM_CACHE) >= 256:
+                _FAVICON_MEM_CACHE.clear()
+            _FAVICON_MEM_CACHE[mem_key] = scaled
+            return scaled
 
     if fetch_remote:
         try:
@@ -1046,6 +1061,13 @@ def get_or_create_site_favicon(
                     QtCore.Qt.TransformationMode.SmoothTransformation,
                 )
                 scaled.save(str(cache_path), "PNG")
+                try:
+                    mtime_ns = cache_path.stat().st_mtime_ns
+                except OSError:
+                    mtime_ns = 0
+                if len(_FAVICON_MEM_CACHE) >= 256:
+                    _FAVICON_MEM_CACHE.clear()
+                _FAVICON_MEM_CACHE[(str(cache_path), mtime_ns)] = scaled
                 return scaled
         except Exception:
             pass

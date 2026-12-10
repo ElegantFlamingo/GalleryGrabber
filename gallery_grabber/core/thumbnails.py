@@ -8,11 +8,11 @@ import hashlib
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import uuid
 
 from gallery_grabber.core.database import GIF_EXTS, IMAGE_EXTS, VIDEO_EXTS
+from gallery_grabber.core.system_integration import no_window_kwargs as _no_window_kwargs
 
 THUMB_SIZE = QtCore.QSize(280, 280)
 IMAGE_EXTENSIONS = IMAGE_EXTS | GIF_EXTS
@@ -35,13 +35,6 @@ def create_thumb_cache_thread_pool(parent: QtCore.QObject | None = None) -> QtCo
     pool.setMaxThreadCount(min(6, max(2, os.cpu_count() or 4)))
     pool.setThreadPriority(QtCore.QThread.Priority.NormalPriority)
     return pool
-
-
-def _no_window_kwargs() -> dict[str, int]:
-    """Suppresses transient console windows when spawning helper binaries on Windows."""
-    if sys.platform == "win32":
-        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
-    return {}
 
 
 def _clean_subprocess_env() -> dict[str, str]:

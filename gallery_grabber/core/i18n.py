@@ -85,7 +85,8 @@ def tr(text: str, lang: str | None = None) -> str:
 translate_text = tr
 
 
-def _is_valid_qobject(obj) -> bool:
+def is_valid_qobject(obj) -> bool:
+    """Returns True when `obj` is non-None and its underlying C++ QObject has not been deleted."""
     if obj is None:
         return False
     try:
@@ -94,6 +95,9 @@ def _is_valid_qobject(obj) -> bool:
         return bool(shiboken6.isValid(obj))
     except Exception:
         return True
+
+
+_is_valid_qobject = is_valid_qobject
 
 
 def _get_store_val(obj, key: str):

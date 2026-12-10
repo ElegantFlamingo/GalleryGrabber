@@ -11,11 +11,32 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import urllib.parse
 
 
 DEFAULT_AUTOSTART_FILENAME = "gallerygrabber.desktop"
 WINDOWS_RUN_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 WINDOWS_RUN_VALUE = "GalleryGrabber"
+
+
+def no_window_kwargs() -> dict[str, int]:
+    """Suppresses transient console windows when spawning helper binaries on Windows."""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
+def open_external_url(url: str) -> bool:
+    """Safely opens only external http:// or https:// URLs in the default browser."""
+    clean = str(url or "").strip()
+    if not clean:
+        return False
+    parsed = urllib.parse.urlsplit(clean)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return False
+    from PySide6 import QtCore, QtGui
+
+    return bool(QtGui.QDesktopServices.openUrl(QtCore.QUrl(clean)))
 
 
 def _repo_root() -> Path:
@@ -145,8 +166,7 @@ def send_desktop_notification(
         if notify_bin:
             try:
                 run_kwargs: dict = {"capture_output": True, "timeout": 3, "check": False}
-                if sys.platform == "win32":
-                    run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                run_kwargs.update(no_window_kwargs())
                 res = subprocess.run(
                     [notify_bin, "-a", "GalleryGrabber", "--", clean_title, clean_msg],
                     **run_kwargs,

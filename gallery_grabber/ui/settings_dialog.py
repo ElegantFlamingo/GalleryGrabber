@@ -41,7 +41,6 @@ from gallery_grabber.core.auth import (
     extract_cookies_from_browser,
     extract_pixiv_oauth_code,
     generate_pixiv_pkce_login,
-    get_oauth_provider_spec,
     get_or_create_site_favicon,
     import_cookies_txt_file,
     parse_cookies_txt,

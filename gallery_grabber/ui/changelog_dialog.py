@@ -8,6 +8,7 @@ import os
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from gallery_grabber import __version__
+from gallery_grabber.core.system_integration import open_external_url
 from gallery_grabber.core.updater import ReleaseNotesWorker, validate_github_repo
 from gallery_grabber.ui.dialog_chrome import run_non_modal_dialog, setup_frameless_dialog_surface
 from gallery_grabber.ui.icons import get_icon
@@ -161,7 +162,7 @@ class ChangelogDialog(QtWidgets.QDialog):
             self.btn_open_release.setIcon(get_icon("globe"))
             self.btn_open_release.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             self.btn_open_release.clicked.connect(
-                lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl(self.release_url))
+                lambda: open_external_url(self.release_url)
             )
             f_layout.addWidget(self.btn_open_release)
 

@@ -5,7 +5,7 @@ Reusable Tag Chip Editor & FlowLayout widgets for blacklist/whitelist tag rules.
 from __future__ import annotations
 
 import re
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from gallery_grabber.core.i18n import tr
 from gallery_grabber.core.tags import normalize_tag_rules

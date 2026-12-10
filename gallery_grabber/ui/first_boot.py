@@ -5,7 +5,6 @@ with direct typing/pasting, quick drive buttons, and custom sidebar bookmarks.
 """
 
 from pathlib import Path
-import os
 from PySide6 import QtCore, QtWidgets
 from gallery_grabber.core.folder import discover_folders
 from gallery_grabber.core.i18n import (

@@ -4,7 +4,6 @@ Provides SSRF-protected, Content-Type validated HTTP image downloading
 with anti-403 headers, redirect validation, and disk caching.
 """
 
-import os
 import hashlib
 import http.client
 import ipaddress

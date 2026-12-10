@@ -445,3 +445,52 @@ def test_source_pause_preserves_scroll_position(qapp, qtbot, tmp_path):
     assert folder.sources[6]["enabled"] is False
     assert dlg.sources_list.verticalScrollBar().value() == before_scroll
     dlg.close()
+
+
+def test_open_external_url_scheme_validation(qapp, monkeypatch):
+    from gallery_grabber.core.system_integration import open_external_url
+
+    opened: list[str] = []
+    monkeypatch.setattr(
+        QtGui.QDesktopServices,
+        "openUrl",
+        staticmethod(lambda qurl: opened.append(qurl.toString()) or True),
+    )
+
+    assert open_external_url("file:///etc/passwd") is False
+    assert open_external_url("javascript:alert(1)") is False
+    assert open_external_url("   ") is False
+    assert opened == []
+
+    assert open_external_url("https://kemono.cr/discord/server/100") is True
+    assert opened == ["https://kemono.cr/discord/server/100"]
+
+
+def test_favicon_mem_cache_and_verifier_domains(qapp, tmp_path):
+    from gallery_grabber.core import auth as auth_mod
+    from gallery_grabber.core.verifier import resolve_thumbnail_url
+
+    auth_mod._FAVICON_MEM_CACHE.clear()
+    fav_dir = tmp_path / "favicons"
+    fav_dir.mkdir()
+    img_in = QtGui.QImage(32, 32, QtGui.QImage.Format.Format_ARGB32)
+    img_in.fill(QtGui.QColor("#0A84FF"))
+    png_path = fav_dir / "kemono.cr.png"
+    assert img_in.save(str(png_path), "PNG")
+
+    first = auth_mod.get_or_create_site_favicon("kemono.cr", "Kemono", fav_dir, fetch_remote=False)
+    assert not first.isNull()
+    assert len(auth_mod._FAVICON_MEM_CACHE) == 1
+    second = auth_mod.get_or_create_site_favicon("kemono.cr", "Kemono", fav_dir, fetch_remote=False)
+    assert second is first
+
+    assert resolve_thumbnail_url(
+        "https://kemono.cr/data/ab/cd/file.png",
+        {"path": "/ab/cd/file.png", "extension": "png"},
+        "https://kemono.cr/fanbox/user/1",
+    ) == "https://img.kemono.cr/thumbnail/data/ab/cd/file.png"
+    assert resolve_thumbnail_url(
+        "https://coomer.st/data/11/22/file.jpg",
+        {"path": "/11/22/file.jpg", "extension": "jpg"},
+        "https://coomer.st/onlyfans/user/1",
+    ) == "https://img.coomer.st/thumbnail/data/11/22/file.jpg"

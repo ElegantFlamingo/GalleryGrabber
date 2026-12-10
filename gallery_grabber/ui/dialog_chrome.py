@@ -5,19 +5,8 @@ Shared frameless titlebar chrome and outside-click dismissal for modal dialogs.
 from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
-try:
-    import shiboken6
-except ImportError:  # pragma: no cover
-    shiboken6 = None  # type: ignore[assignment]
+from gallery_grabber.core.i18n import is_valid_qobject as _is_valid_qobject
 from gallery_grabber.ui.icons import get_icon
-
-
-def _is_valid_qobject(obj: QtCore.QObject | None) -> bool:
-    if obj is None:
-        return False
-    if shiboken6 is not None:
-        return bool(shiboken6.isValid(obj))
-    return True
 
 
 def _is_owned_by_dialog(dialog: QtWidgets.QDialog, obj: QtCore.QObject | None) -> bool:

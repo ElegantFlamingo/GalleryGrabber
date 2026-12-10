@@ -621,11 +621,13 @@ def resolve_thumbnail_url(download_url: str, metadata: dict, current_url: str = 
 
     if path_val and "kemono" in all_context:
         clean = path_val if path_val.startswith("/") else f"/{path_val}"
-        return f"https://img.kemono.su/thumbnail/data{clean}"
+        host = "img.kemono.su" if "kemono.su" in all_context else "img.kemono.cr"
+        return f"https://{host}/thumbnail/data{clean}"
 
     if path_val and "coomer" in all_context:
         clean = path_val if path_val.startswith("/") else f"/{path_val}"
-        return f"https://img.coomer.su/thumbnail/data{clean}"
+        host = "img.coomer.su" if "coomer.su" in all_context else "img.coomer.st"
+        return f"https://{host}/thumbnail/data{clean}"
 
     if ext in ("png", "jpg", "jpeg", "webp", "gif", "avif", "bmp"):
         return download_url

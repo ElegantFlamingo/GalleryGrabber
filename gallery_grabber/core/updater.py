@@ -26,15 +26,9 @@ from PySide6 import QtCore
 
 from gallery_grabber import __version__
 from gallery_grabber.core.security import validate_path_containment
+from gallery_grabber.core.system_integration import no_window_kwargs as _no_window_kwargs
 
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-
-
-def _no_window_kwargs() -> dict[str, int]:
-    """Suppresses transient git console windows on Windows."""
-    if sys.platform == "win32":
-        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
-    return {}
 
 
 @dataclass(frozen=True)

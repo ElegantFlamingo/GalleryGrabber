@@ -8,7 +8,6 @@ from pathlib import Path
 from datetime import datetime
 import json
 import os
-import re
 import shutil
 import sys
 import subprocess
@@ -19,7 +18,6 @@ from gallery_grabber.core.folder import GalleryFolder
 from gallery_grabber.core.database import compute_partial_hash, get_media_type
 from gallery_grabber.core.gdl_bootstrap import (
     FILENAME_FORMAT_STRING,
-    GDL_BOOTSTRAP_CODE,
     GG_TAGS_PREFIX,
     expand_twitter_urls_with_categories,
     get_directory_format_for_mode,

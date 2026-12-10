@@ -12,6 +12,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from gallery_grabber.core.auth import get_or_create_site_favicon
 from gallery_grabber.core.downloader import validate_url
 from gallery_grabber.core.i18n import tr
+from gallery_grabber.core.system_integration import open_external_url
 from gallery_grabber.ui.dialog_chrome import run_non_modal_dialog, setup_frameless_dialog_surface
 from gallery_grabber.ui.icons import get_icon, get_pixmap
 from gallery_grabber.ui.theme import get_accent_color
@@ -238,9 +239,7 @@ class SourceRowWidget(QtWidgets.QFrame):
         bot_row.addWidget(self.btn_download_one)
 
         self.btn_open = _action_btn("external_link", "Abrir", tr("Abrir no navegador"))
-        self.btn_open.clicked.connect(
-            lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl(self.url))
-        )
+        self.btn_open.clicked.connect(lambda: open_external_url(self.url))
         bot_row.addWidget(self.btn_open)
 
         bot_row.addStretch(1)
