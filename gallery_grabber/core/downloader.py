@@ -583,8 +583,9 @@ class GalleryDLDownloader(QtCore.QObject):
         self._on_stdout(flush=True)
         self._on_stderr(flush=True)
         was_cancelled = self.is_cancelling
-        success = (exit_code == 0) and not self.current_url_errors and not was_cancelled
+        success = (exit_code == 0) and not was_cancelled
         error_msg = "; ".join(self.current_url_errors) if self.current_url_errors else ("Cancelado" if was_cancelled else "")
+        detail_err = error_msg or f"Código de saída {exit_code}"
 
         # Update link status in folder configuration
         source_key = self._url_source_map.get(self.current_url, self.current_url)
@@ -593,12 +594,15 @@ class GalleryDLDownloader(QtCore.QObject):
                 if s["url"] == source_key:
                     if was_cancelled:
                         s["status"] = "PARTIAL"
+                        s["last_error"] = ""
                         s["full_sync_completed"] = False
                     elif success and not self.batch_file:
                         s["status"] = "OK"
+                        s["last_error"] = ""
                         s["full_sync_completed"] = True
                     else:
                         s["status"] = "ERROR"
+                        s["last_error"] = detail_err[:400]
                         s.setdefault("full_sync_completed", False)
                     s["last_checked"] = datetime.now().isoformat()
             self.current_folder.save_config()

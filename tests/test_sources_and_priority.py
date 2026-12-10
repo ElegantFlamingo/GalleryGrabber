@@ -218,3 +218,43 @@ def test_source_row_widgets_bulk_dialog_and_priority_ui(qapp, qtbot, tmp_path):
     dlg.combo_priority.setCurrentIndex(high_idx)
     assert folder.sync_priority == "high"
     dlg.close()
+
+
+def test_compact_source_row_error_tooltip_and_benign_exit0_status(qapp, qtbot, tmp_path):
+    lib = tmp_path / "CompactSrcLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "KemonoArtist", ["https://kemono.cr/discord/server/123"])
+
+    # 1. Exit code 0 with non-fatal stderr warning stays OK (not false ERROR)
+    dl = GalleryDLDownloader()
+    dl.current_folder = folder
+    dl.current_url = "https://kemono.cr/discord/server/123"
+    dl._url_source_map = {dl.current_url: dl.current_url}
+    dl.current_url_errors = ["[error] skipped broken attachment"]
+    dl.is_cancelling = False
+    dl.batch_file = None
+    dl.queue = []
+    dl._on_process_finished(0, QtCore.QProcess.ExitStatus.NormalExit)
+    assert folder.sources[0]["status"] == "OK"
+    assert folder.sources[0].get("last_error", "") == ""
+
+    row_ok = SourceRowWidget(folder.sources[0], index=0, total=1)
+    qtbot.addWidget(row_ok)
+    assert row_ok.height() <= 48
+    assert row_ok.lbl_status.isHidden() is True
+
+    # 2. Non-zero exit code marks ERROR and records last_error shown in tooltip
+    dl.current_folder = folder
+    dl.current_url = "https://kemono.cr/discord/server/123"
+    dl.current_url_errors = ["[error] HTTP 403 Forbidden"]
+    dl.is_cancelling = False
+    dl._on_process_finished(1, QtCore.QProcess.ExitStatus.NormalExit)
+    assert folder.sources[0]["status"] == "ERROR"
+    assert "403 Forbidden" in folder.sources[0]["last_error"]
+
+    row_err = SourceRowWidget(folder.sources[0], index=0, total=1)
+    qtbot.addWidget(row_err)
+    assert row_err.lbl_status.isHidden() is False
+    assert row_err.lbl_status.text() == "Erro"
+    assert "403 Forbidden" in row_err.lbl_status.toolTip()
+    assert "403 Forbidden" in row_err.lbl_url.toolTip()

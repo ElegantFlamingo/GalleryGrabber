@@ -156,7 +156,8 @@ class FolderSettingsDialog(QtWidgets.QDialog):
 
         self.sources_list = QtWidgets.QListWidget(sources_tab)
         self.sources_list.setMinimumHeight(230)
-        self.sources_list.setSpacing(6)
+        self.sources_list.setSpacing(4)
+        self.sources_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.sources_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
         self.sources_list.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         self.sources_list.setStyleSheet(
@@ -431,7 +432,7 @@ class FolderSettingsDialog(QtWidgets.QDialog):
                 row_w.download_single_requested.connect(self._on_download_single_url)
                 row_w.edit_requested.connect(lambda u: self._on_edit_url(u))
                 row_w.remove_requested.connect(lambda u: self._on_remove_url(u))
-                item.setSizeHint(row_w.sizeHint())
+                item.setSizeHint(QtCore.QSize(0, row_w.sizeHint().height()))
                 self.sources_list.setItemWidget(item, row_w)
         finally:
             self._block_sync = False

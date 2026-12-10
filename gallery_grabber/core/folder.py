@@ -300,6 +300,7 @@ class GalleryFolder:
             if src.get("url") == clean_old:
                 src["url"] = clean_new
                 src["status"] = "OK"
+                src["last_error"] = ""
                 self.save_config()
                 return True
         return False

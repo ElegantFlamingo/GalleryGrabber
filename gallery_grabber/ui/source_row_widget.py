@@ -1,5 +1,5 @@
 """
-Visual Source Link row card and Bulk Add Sources dialog for FolderSettingsDialog.
+Compact single-line Source Link row bar and Bulk Add Sources dialog for FolderSettingsDialog.
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ def format_relative_check_time(iso_str: str | None) -> str:
 
 
 class SourceRowWidget(QtWidgets.QFrame):
-    """Rich row card for a single gallery source URL with inline reorder, pause, download, edit & remove."""
+    """Compact single-line row bar: favicon + URL + optional error/paused badge + icon actions."""
 
     move_up_requested = QtCore.Signal(str)
     move_down_requested = QtCore.Signal(str)
@@ -93,12 +93,6 @@ class SourceRowWidget(QtWidgets.QFrame):
     download_single_requested = QtCore.Signal(str)
     edit_requested = QtCore.Signal(str)
     remove_requested = QtCore.Signal(str)
-
-    _STATUS_MAP = {
-        "OK": ("OK", "badgeValid"),
-        "PARTIAL": ("Parcial", "badgeWarning"),
-        "ERROR": ("Erro", "badgeExpired"),
-    }
 
     def __init__(
         self,
@@ -112,145 +106,131 @@ class SourceRowWidget(QtWidgets.QFrame):
         self.source = dict(source)
         self.url = str(source.get("url") or "").strip()
         self.enabled = bool(source.get("enabled", True))
+        self.last_error = str(source.get("last_error") or "").strip()
         self.setObjectName("siteAuthRow")
+        self.setFixedHeight(36)
 
         domain, site_name = extract_source_site_info(self.url)
+        rel_time = format_relative_check_time(source.get("last_checked"))
 
-        root = QtWidgets.QVBoxLayout(self)
-        root.setContentsMargins(10, 8, 10, 8)
-        root.setSpacing(6)
-
-        # Row 1: Favicon + Site Name + Status Badge + Relative last check
-        top_row = QtWidgets.QHBoxLayout()
-        top_row.setContentsMargins(0, 0, 0, 0)
-        top_row.setSpacing(8)
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(8, 4, 8, 4)
+        row.setSpacing(6)
 
         lbl_icon = QtWidgets.QLabel(self)
-        lbl_icon.setFixedSize(22, 22)
+        lbl_icon.setFixedSize(18, 18)
         lbl_icon.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        lbl_icon.setToolTip(f"{site_name} ({domain})")
         if favicons_dir is not None and domain and domain != "link":
             img = get_or_create_site_favicon(domain, site_name, favicons_dir, fetch_remote=False)
             if not img.isNull():
                 lbl_icon.setPixmap(
                     QtGui.QPixmap.fromImage(img).scaled(
-                        20,
-                        20,
+                        16,
+                        16,
                         QtCore.Qt.AspectRatioMode.KeepAspectRatio,
                         QtCore.Qt.TransformationMode.SmoothTransformation,
                     )
                 )
             else:
-                lbl_icon.setPixmap(get_pixmap("globe", size=16))
+                lbl_icon.setPixmap(get_pixmap("globe", size=14))
         else:
-            lbl_icon.setPixmap(get_pixmap("globe", size=16))
-        top_row.addWidget(lbl_icon)
+            lbl_icon.setPixmap(get_pixmap("globe", size=14))
+        row.addWidget(lbl_icon)
 
-        self.lbl_site = QtWidgets.QLabel(f"{site_name} ({domain})", self)
-        self.lbl_site.setObjectName("cardTitle")
-        self.lbl_site.setProperty("_i18n_skip", True)
-        top_row.addWidget(self.lbl_site)
+        self.lbl_url = QtWidgets.QLabel(self.url, self)
+        self.lbl_url.setProperty("_i18n_skip", True)
+        self.lbl_url.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Ignored,
+            QtWidgets.QSizePolicy.Policy.Preferred,
+        )
+        url_tip_parts = [self.url, f"{site_name} ({domain}) · {rel_time}"]
+        if self.last_error:
+            url_tip_parts.append(f"{tr('Motivo do erro:')}\n{self.last_error}")
+        self.lbl_url.setToolTip("\n".join(url_tip_parts))
+        row.addWidget(self.lbl_url, stretch=1)
 
+        raw_status = str(source.get("status") or "OK").upper()
+        badge_text = ""
+        badge_obj = "badge"
+        badge_tip = ""
         if not self.enabled:
             badge_text, badge_obj = "Pausado", "badge"
-        else:
-            raw_status = str(source.get("status") or "OK").upper()
-            badge_text, badge_obj = self._STATUS_MAP.get(raw_status, ("OK", "badgeValid"))
+        elif raw_status == "ERROR":
+            badge_text, badge_obj = "Erro", "badgeExpired"
+            if self.last_error:
+                badge_tip = f"{tr('Motivo do erro:')}\n{self.last_error}"
+            else:
+                badge_tip = tr("Erro na última execução (tente baixar novamente para ver o detalhe).")
+        elif raw_status == "PARTIAL":
+            badge_text, badge_obj = "Parcial", "badgeWarning"
 
-        self.lbl_status = QtWidgets.QLabel(tr(badge_text), self)
+        self.lbl_status = QtWidgets.QLabel(tr(badge_text) if badge_text else "", self)
         self.lbl_status.setObjectName(badge_obj)
-        top_row.addWidget(self.lbl_status)
+        if badge_tip:
+            self.lbl_status.setToolTip(badge_tip)
+        self.lbl_status.setVisible(bool(badge_text))
+        row.addWidget(self.lbl_status)
 
-        top_row.addStretch(1)
+        def _icon_btn(icon_name: str, tip: str) -> QtWidgets.QPushButton:
+            b = QtWidgets.QPushButton(self)
+            b.setObjectName("ghostButton")
+            b.setIcon(get_icon(icon_name, size=12))
+            b.setFixedSize(22, 22)
+            b.setToolTip(tip)
+            b.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+            return b
 
-        self.lbl_last_check = QtWidgets.QLabel(
-            format_relative_check_time(source.get("last_checked")),
-            self,
-        )
-        self.lbl_last_check.setObjectName("subMutedLabel")
-        top_row.addWidget(self.lbl_last_check)
-        root.addLayout(top_row)
-
-        # Row 2: Clean elided URL
-        elided_url = self.fontMetrics().elidedText(self.url, QtCore.Qt.TextElideMode.ElideMiddle, 430)
-        self.lbl_url = QtWidgets.QLabel(elided_url, self)
-        self.lbl_url.setObjectName("subMutedLabel")
-        self.lbl_url.setProperty("_i18n_skip", True)
-        self.lbl_url.setToolTip(self.url)
-        root.addWidget(self.lbl_url)
-
-        # Row 3: Inline quick actions
-        act_row = QtWidgets.QHBoxLayout()
-        act_row.setContentsMargins(0, 0, 0, 0)
-        act_row.setSpacing(4)
-
-        self.btn_up = QtWidgets.QPushButton(self)
-        self.btn_up.setObjectName("ghostButton")
-        self.btn_up.setIcon(get_icon("chevron_up", size=13))
-        self.btn_up.setFixedSize(26, 24)
-        self.btn_up.setToolTip(tr("Mover para cima"))
+        self.btn_up = _icon_btn("chevron_up", tr("Mover para cima"))
         self.btn_up.setEnabled(index > 0)
-        self.btn_up.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_up.clicked.connect(lambda: self.move_up_requested.emit(self.url))
-        act_row.addWidget(self.btn_up)
+        row.addWidget(self.btn_up)
 
-        self.btn_down = QtWidgets.QPushButton(self)
-        self.btn_down.setObjectName("ghostButton")
-        self.btn_down.setIcon(get_icon("chevron_down", size=13))
-        self.btn_down.setFixedSize(26, 24)
-        self.btn_down.setToolTip(tr("Mover para baixo"))
+        self.btn_down = _icon_btn("chevron_down", tr("Mover para baixo"))
         self.btn_down.setEnabled(index < total - 1)
-        self.btn_down.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_down.clicked.connect(lambda: self.move_down_requested.emit(self.url))
-        act_row.addWidget(self.btn_down)
+        row.addWidget(self.btn_down)
 
-        self.btn_toggle = QtWidgets.QPushButton(tr("Pausar" if self.enabled else "Ativar"), self)
-        self.btn_toggle.setObjectName("ghostButton")
-        self.btn_toggle.setIcon(get_icon("pause" if self.enabled else "play", size=12))
-        self.btn_toggle.setFixedHeight(24)
-        self.btn_toggle.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle = _icon_btn(
+            "pause" if self.enabled else "play",
+            tr("Pausar" if self.enabled else "Ativar"),
+        )
         self.btn_toggle.clicked.connect(
             lambda: self.toggle_enabled_requested.emit(self.url, not self.enabled)
         )
-        act_row.addWidget(self.btn_toggle)
+        row.addWidget(self.btn_toggle)
 
-        self.btn_download_one = QtWidgets.QPushButton(tr("Baixar"), self)
-        self.btn_download_one.setObjectName("ghostButton")
-        self.btn_download_one.setIcon(get_icon("download", size=12))
-        self.btn_download_one.setFixedHeight(24)
+        self.btn_download_one = _icon_btn("download", tr("Baixar este link"))
         self.btn_download_one.setEnabled(self.enabled)
-        self.btn_download_one.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_download_one.clicked.connect(lambda: self.download_single_requested.emit(self.url))
-        act_row.addWidget(self.btn_download_one)
+        row.addWidget(self.btn_download_one)
 
-        act_row.addStretch(1)
-
-        self.btn_open = QtWidgets.QPushButton(tr("Abrir"), self)
-        self.btn_open.setObjectName("ghostButton")
-        self.btn_open.setIcon(get_icon("external_link", size=12))
-        self.btn_open.setFixedHeight(24)
-        self.btn_open.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_open = _icon_btn("external_link", tr("Abrir no navegador"))
         self.btn_open.clicked.connect(
             lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl(self.url))
         )
-        act_row.addWidget(self.btn_open)
+        row.addWidget(self.btn_open)
 
-        self.btn_edit = QtWidgets.QPushButton(tr("Editar"), self)
-        self.btn_edit.setObjectName("ghostButton")
-        self.btn_edit.setIcon(get_icon("edit", size=12))
-        self.btn_edit.setFixedHeight(24)
-        self.btn_edit.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_edit = _icon_btn("edit", tr("Editar Link"))
         self.btn_edit.clicked.connect(lambda: self.edit_requested.emit(self.url))
-        act_row.addWidget(self.btn_edit)
+        row.addWidget(self.btn_edit)
 
-        self.btn_remove = QtWidgets.QPushButton(tr("Remover"), self)
-        self.btn_remove.setObjectName("ghostButton")
-        self.btn_remove.setIcon(get_icon("trash", size=12))
-        self.btn_remove.setFixedHeight(24)
-        self.btn_remove.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_remove = _icon_btn("trash", tr("Remover Link"))
         self.btn_remove.clicked.connect(lambda: self.remove_requested.emit(self.url))
-        act_row.addWidget(self.btn_remove)
+        row.addWidget(self.btn_remove)
 
-        root.addLayout(act_row)
+        self._update_elided_url()
+
+    def _update_elided_url(self) -> None:
+        w = max(80, self.lbl_url.width() or 220)
+        elided = self.lbl_url.fontMetrics().elidedText(
+            self.url, QtCore.Qt.TextElideMode.ElideMiddle, w
+        )
+        self.lbl_url.setText(elided)
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._update_elided_url()
 
 
 class BulkAddSourcesDialog(QtWidgets.QDialog):
