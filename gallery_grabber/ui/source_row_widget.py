@@ -14,6 +14,7 @@ from gallery_grabber.core.downloader import validate_url
 from gallery_grabber.core.i18n import tr
 from gallery_grabber.ui.dialog_chrome import run_non_modal_dialog, setup_frameless_dialog_surface
 from gallery_grabber.ui.icons import get_icon, get_pixmap
+from gallery_grabber.ui.theme import get_accent_color
 
 _FRIENDLY_HOSTS: dict[str, str] = {
     "pixiv.net": "Pixiv",
@@ -107,6 +108,7 @@ class SourceRowWidget(QtWidgets.QFrame):
         self.url = str(source.get("url") or "").strip()
         self.enabled = bool(source.get("enabled", True))
         self.last_error = str(source.get("last_error") or "").strip()
+        self._move_anim: QtCore.QPropertyAnimation | None = None
         self.setObjectName("siteAuthRow")
         self.setFixedHeight(36)
 
@@ -114,8 +116,18 @@ class SourceRowWidget(QtWidgets.QFrame):
         rel_time = format_relative_check_time(source.get("last_checked"))
 
         row = QtWidgets.QHBoxLayout(self)
-        row.setContentsMargins(8, 4, 8, 4)
+        row.setContentsMargins(6, 4, 8, 4)
         row.setSpacing(6)
+
+        self.lbl_grip = QtWidgets.QLabel("⋮⋮", self)
+        self.lbl_grip.setObjectName("subMutedLabel")
+        self.lbl_grip.setProperty("_i18n_skip", True)
+        self.lbl_grip.setFixedWidth(12)
+        self.lbl_grip.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.lbl_grip.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
+        self.lbl_grip.setToolTip(tr("Arraste para reordenar"))
+        self.lbl_grip.setVisible(total > 1)
+        row.addWidget(self.lbl_grip)
 
         lbl_icon = QtWidgets.QLabel(self)
         lbl_icon.setFixedSize(18, 18)
@@ -231,6 +243,74 @@ class SourceRowWidget(QtWidgets.QFrame):
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
         super().resizeEvent(event)
         self._update_elided_url()
+
+    def play_move_feedback(self, direction: int = 0) -> None:
+        """Applies a temporary accent highlight + optional slide animation after reordering."""
+        accent = get_accent_color()
+        self.setStyleSheet(
+            f"QFrame#siteAuthRow {{ border: 1.5px solid {accent}; "
+            "background-color: rgba(10, 132, 255, 0.14); border-radius: 10px; }}"
+        )
+
+        def _clear_highlight() -> None:
+            try:
+                self.setStyleSheet("")
+            except RuntimeError:
+                pass
+
+        QtCore.QTimer.singleShot(450, _clear_highlight)
+
+        if direction != 0:
+            def _start_slide() -> None:
+                try:
+                    end_pos = self.pos()
+                    offset_y = 20 if direction < 0 else -20
+                    start_pos = QtCore.QPoint(end_pos.x(), end_pos.y() + offset_y)
+                    anim = QtCore.QPropertyAnimation(self, b"pos", self)
+                    anim.setDuration(180)
+                    anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+                    anim.setStartValue(start_pos)
+                    anim.setEndValue(end_pos)
+                    self._move_anim = anim
+                    anim.start(QtCore.QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+                except RuntimeError:
+                    pass
+
+            QtCore.QTimer.singleShot(0, _start_slide)
+
+
+class SourceListWidget(QtWidgets.QListWidget):
+    """Drag-and-drop reorderable list hosting compact SourceRowWidget cards."""
+
+    order_changed = QtCore.Signal(list, str)  # ordered_urls, moved_url
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QtWidgets.QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(QtCore.Qt.DropAction.MoveAction)
+        self.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSpacing(4)
+        self.setStyleSheet(
+            "QListWidget { background: transparent; border: none; } "
+            "QListWidget::item { padding: 0px; margin: 0px; border: none; background: transparent; } "
+            "QListWidget::item:selected { background: transparent; border: none; }"
+        )
+
+    def dropEvent(self, event: QtGui.QDropEvent) -> None:
+        curr = self.currentItem()
+        moved_url = str(curr.data(QtCore.Qt.ItemDataRole.UserRole) or "") if curr is not None else ""
+        super().dropEvent(event)
+        ordered = [
+            str(self.item(i).data(QtCore.Qt.ItemDataRole.UserRole) or "")
+            for i in range(self.count())
+        ]
+        ordered = [u for u in ordered if u]
+        if ordered:
+            self.order_changed.emit(ordered, moved_url)
 
 
 class BulkAddSourcesDialog(QtWidgets.QDialog):

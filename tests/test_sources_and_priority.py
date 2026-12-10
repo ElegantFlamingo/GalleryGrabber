@@ -258,3 +258,45 @@ def test_compact_source_row_error_tooltip_and_benign_exit0_status(qapp, qtbot, t
     assert row_err.lbl_status.text() == "Erro"
     assert "403 Forbidden" in row_err.lbl_status.toolTip()
     assert "403 Forbidden" in row_err.lbl_url.toolTip()
+
+
+def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
+    from gallery_grabber.ui.source_row_widget import SourceListWidget
+
+    lib = tmp_path / "DndSourcesLib"
+    lib.mkdir()
+    u1 = "https://kemono.cr/discord/server/100/111"
+    u2 = "https://kemono.cr/discord/server/100/222"
+    u3 = "https://kemono.cr/discord/server/100/333"
+    folder = create_gallery_folder(lib, "DndKemono", [u1, u2, u3])
+
+    assert folder.reorder_sources([u3, u1, u2]) is True
+    assert [s["url"] for s in GalleryFolder(folder.path).sources] == [u3, u1, u2]
+    assert folder.reorder_sources([u3, u1, u2]) is False  # idempotent when unchanged
+
+    dlg = FolderSettingsDialog(folder)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qapp.processEvents()
+
+    assert isinstance(dlg.sources_list, SourceListWidget)
+    assert dlg.sources_list.dragDropMode() == QtWidgets.QAbstractItemView.DragDropMode.InternalMove
+
+    first_row = dlg.sources_list.itemWidget(dlg.sources_list.item(0))
+    assert isinstance(first_row, SourceRowWidget)
+    assert first_row.lbl_grip.isHidden() is False
+
+    # Move button triggers slide + highlight feedback and updates order
+    row2 = dlg.sources_list.itemWidget(dlg.sources_list.item(2))
+    row2.btn_up.click()
+    qapp.processEvents()
+    assert [s["url"] for s in folder.sources] == [u3, u2, u1]
+
+    # Simulating drag-and-drop reorder preserves SourceRowWidgets and persists new order
+    dlg.sources_list.order_changed.emit([u1, u3, u2], u1)
+    qapp.processEvents()
+    assert [s["url"] for s in folder.sources] == [u1, u3, u2]
+    rebuilt_0 = dlg.sources_list.itemWidget(dlg.sources_list.item(0))
+    assert isinstance(rebuilt_0, SourceRowWidget)
+    assert rebuilt_0.url == u1
+    dlg.close()

@@ -21,7 +21,7 @@ from gallery_grabber.ui.dialog_chrome import run_non_modal_dialog, setup_framele
 from gallery_grabber.ui.icons import get_icon, get_pixmap
 from gallery_grabber.ui.inspector import format_bytes
 from gallery_grabber.ui.new_folder import CooldownComboBox, OrganizationComboBox
-from gallery_grabber.ui.source_row_widget import BulkAddSourcesDialog, SourceRowWidget
+from gallery_grabber.ui.source_row_widget import BulkAddSourcesDialog, SourceListWidget, SourceRowWidget
 from gallery_grabber.ui.tag_filter_widgets import TagChipEditor
 from gallery_grabber.ui.theme import get_accent_color
 from gallery_grabber.ui.twitter_options import TwitterOptionsWidget
@@ -154,19 +154,14 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         src_header.addWidget(self.btn_add_url)
         src_layout.addLayout(src_header)
 
-        self.sources_list = QtWidgets.QListWidget(sources_tab)
+        self.sources_list = SourceListWidget(sources_tab)
         self.sources_list.setMinimumHeight(230)
-        self.sources_list.setSpacing(4)
-        self.sources_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.sources_list.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
-        self.sources_list.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.sources_list.setStyleSheet(
-            "QListWidget { background: transparent; border: none; } "
-            "QListWidget::item { padding: 0px; margin: 0px; border: none; background: transparent; }"
+        self.sources_list.setToolTip(
+            "Arraste os links ou use as setas para reordenar; botão direito para editar, copiar ou remover"
         )
-        self.sources_list.setToolTip("Clique com o botão direito para editar, copiar ou remover um link")
         self.sources_list.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.sources_list.customContextMenuRequested.connect(self._on_sources_context_menu)
+        self.sources_list.order_changed.connect(self._on_sources_reordered)
         src_layout.addWidget(self.sources_list, stretch=1)
 
         self.tabs.addTab(sources_tab, "Links de Origem")
@@ -356,7 +351,7 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         self.accept()
         signal.emit(self.folder)
 
-    def _load_folder_state(self) -> None:
+    def _load_folder_state(self, highlight_url: str = "", move_direction: int = 0) -> None:
         self._block_sync = True
         try:
             stats = self.folder.get_stats()
@@ -414,9 +409,14 @@ class FolderSettingsDialog(QtWidgets.QDialog):
             self.sources_list.clear()
             favicons_dir = getattr(self.config, "favicons_dir", None) if self.config is not None else None
             total_sources = len(self.folder.sources)
+            highlight_target: tuple[QtWidgets.QListWidgetItem, SourceRowWidget] | None = None
             for idx, s in enumerate(self.folder.sources):
                 url = s.get("url", "")
                 item = QtWidgets.QListWidgetItem(self.sources_list)
+                item.setFlags(
+                    (item.flags() | QtCore.Qt.ItemFlag.ItemIsDragEnabled)
+                    & ~QtCore.Qt.ItemFlag.ItemIsDropEnabled
+                )
                 item.setData(QtCore.Qt.ItemDataRole.UserRole, url)
                 item.setToolTip(url)
                 row_w = SourceRowWidget(
@@ -434,9 +434,15 @@ class FolderSettingsDialog(QtWidgets.QDialog):
                 row_w.remove_requested.connect(lambda u: self._on_remove_url(u))
                 item.setSizeHint(QtCore.QSize(0, row_w.sizeHint().height()))
                 self.sources_list.setItemWidget(item, row_w)
+                if highlight_url and url == highlight_url:
+                    highlight_target = (item, row_w)
         finally:
             self._block_sync = False
         self.adjustSize()
+        if highlight_target is not None:
+            hl_item, hl_row = highlight_target
+            self.sources_list.scrollToItem(hl_item)
+            hl_row.play_move_feedback(direction=move_direction)
 
     def _on_sync_toggled(self, checked: bool) -> None:
         self.cooldown_container.setVisible(checked)
@@ -591,7 +597,13 @@ class FolderSettingsDialog(QtWidgets.QDialog):
 
     def _on_move_url(self, url: str, delta: int) -> None:
         if self.folder.move_source(url, delta):
-            self._load_folder_state()
+            self._load_folder_state(highlight_url=url, move_direction=delta)
+            self.folder_updated.emit(self.folder)
+
+    def _on_sources_reordered(self, ordered_urls: list[str], moved_url: str) -> None:
+        changed = self.folder.reorder_sources(ordered_urls)
+        self._load_folder_state(highlight_url=moved_url, move_direction=0)
+        if changed:
             self.folder_updated.emit(self.folder)
 
     def _on_toggle_url_enabled(self, url: str, enabled: bool) -> None:

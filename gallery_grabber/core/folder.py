@@ -288,6 +288,30 @@ class GalleryFolder:
         self.save_config()
         return True
 
+    def reorder_sources(self, ordered_urls: list[str]) -> bool:
+        """Reorders folder sources to match `ordered_urls` while keeping untouched entries."""
+        sources = list(self.config.get("sources", []))
+        if len(sources) <= 1:
+            return False
+        by_url = {str(s.get("url") or ""): s for s in sources}
+        reordered: list[dict] = []
+        seen: set[str] = set()
+        for raw_u in ordered_urls:
+            u = str(raw_u or "").strip()
+            if u in by_url and u not in seen:
+                reordered.append(by_url[u])
+                seen.add(u)
+        for s in sources:
+            u = str(s.get("url") or "")
+            if u not in seen:
+                reordered.append(s)
+                seen.add(u)
+        if reordered == sources:
+            return False
+        self.config["sources"] = reordered
+        self.save_config()
+        return True
+
     def edit_source(self, old_url: str, new_url: str) -> bool:
         clean_old = old_url.strip()
         clean_new = new_url.strip()

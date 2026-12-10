@@ -309,6 +309,10 @@ PT_TO_EN: dict[str, str] = {
     "Ativar": "Enable",
     "Mover para cima": "Move up",
     "Mover para baixo": "Move down",
+    "Arraste para reordenar": "Drag to reorder",
+    "Arraste os links ou use as setas para reordenar; botão direito para editar, copiar ou remover": (
+        "Drag links or use arrows to reorder; right-click to edit, copy, or remove"
+    ),
     "Nunca verificado": "Never checked",
     "Agora mesmo": "Just now",
     "Todos os links desta pasta estão pausados.": "All links in this folder are paused.",
