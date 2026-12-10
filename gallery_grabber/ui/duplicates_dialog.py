@@ -1122,6 +1122,7 @@ class DuplicatesDialog(QtWidgets.QDialog):
         self._progress_bar_frame.setVisible(False)
         self._set_scan_controls_enabled(True)
         self._selection_tools_bar.setVisible(bool(self._groups))
+        self._selection_tools_bar.setEnabled(bool(self._groups))
         self.apply_keep_rule(str(self.combo_keep_rule.currentData() or "best"))
         if cancelled:
             self.lbl_status.setText(
@@ -1186,6 +1187,8 @@ class DuplicatesDialog(QtWidgets.QDialog):
             return
 
         self._selection_tools_bar.setVisible(True)
+        self._selection_tools_bar.setEnabled(False)
+        self.btn_delete_selected.setEnabled(False)
         self._pending_render_groups = list(self._groups)
         self._progress_bar_frame.setVisible(True)
         self.progress_bar.setRange(0, len(self._pending_render_groups))
@@ -1272,7 +1275,7 @@ class DuplicatesDialog(QtWidgets.QDialog):
     def _update_selected_count(self) -> None:
         selected = sum(1 for chk, _f, _it in self._checkboxes if chk.isChecked())
         self.btn_delete_selected.setText(f"Excluir Selecionadas ({selected})")
-        self.btn_delete_selected.setEnabled(selected > 0)
+        self.btn_delete_selected.setEnabled(selected > 0 and not self._pending_render_groups)
 
     def _build_delete_confirm_box(self, selected: int) -> tuple[QtWidgets.QMessageBox, QtWidgets.QCheckBox]:
         msg = QtWidgets.QMessageBox(self)
@@ -1307,8 +1310,18 @@ class DuplicatesDialog(QtWidgets.QDialog):
 
     def delete_checked_duplicates(self, mark_ignored: bool = True) -> int:
         by_folder: dict[object, list[dict]] = {}
+        seen_per_folder: dict[int, set[tuple[str, str]]] = {}
         for chk, folder, item in self._checkboxes:
             if chk.isChecked():
+                fid = id(folder)
+                dedup_key = (
+                    str(item.get("archive_key") or ""),
+                    str(item.get("relative_path") or item.get("filename") or ""),
+                )
+                seen = seen_per_folder.setdefault(fid, set())
+                if dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
                 by_folder.setdefault(folder, []).append(item)
 
         if not by_folder:

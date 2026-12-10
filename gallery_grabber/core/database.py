@@ -191,6 +191,16 @@ class FolderDatabase:
         with self.get_connection() as conn:
             return conn.execute(query, params).fetchall()
 
+    def get_recent_items(self, limit: int = 80, only_unseen: bool = False) -> list[sqlite3.Row]:
+        """Returns up to `limit` newest PRESENT items ordered by created_at DESC, id DESC."""
+        lim = max(1, int(limit))
+        query = "SELECT * FROM media_items WHERE status = 'PRESENT'"
+        if only_unseen:
+            query += " AND is_seen = 0"
+        query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+        with self.get_connection() as conn:
+            return conn.execute(query, (lim,)).fetchall()
+
     def get_tag_counts(self, status: str = "PRESENT") -> list[tuple[str, int]]:
         """Returns canonicalized `(tag, count)` pairs sorted by frequency descending, then tag."""
         from gallery_grabber.core.tags import _canonical_tag_key

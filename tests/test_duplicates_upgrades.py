@@ -638,7 +638,12 @@ def test_duplicate_deletion_mark_ignored_option_and_downloader_skip(qapp, tmp_pa
 
     p2 = folder.path / "danbooru_200_p2.png"
     p2_dup = folder.path / "danbooru_201_p2_dup.png"
-    _make_patterned_image(96, 96, tweak=45).save(str(p2), "PNG")
+    img2 = QtGui.QImage(96, 96, QtGui.QImage.Format.Format_RGB32)
+    pt2 = QtGui.QPainter(img2)
+    for x in range(0, 96, 12):
+        pt2.fillRect(x, 0, 12, 96, QtGui.QColor(245, 245, 245) if (x // 12) % 2 == 0 else QtGui.QColor(15, 15, 15))
+    pt2.end()
+    img2.save(str(p2), "PNG")
     p2_dup.write_bytes(p2.read_bytes())
 
     folder.db.sync_disk_files(folder.path)
@@ -730,4 +735,109 @@ def test_duplicate_deletion_mark_ignored_option_and_downloader_skip(qapp, tmp_pa
     finally:
         gdl_job.DownloadJob.handle_url = orig_handle
         gdl_job.DownloadJob._gg_tags_patched = was_patched
+    dlg.close()
+
+
+def test_pixiv_ignored_filename_build_filename_and_visual_merge_exact_triple(qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from gallery_dl import formatter, util
+    import gallery_dl.job as gdl_job
+    from gallery_grabber.core.gdl_bootstrap import FILENAME_FORMAT_STRING, _patch_downloadjob
+
+    lib = tmp_path / "PixivExactVisualLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "PixivTriple", ["https://www.pixiv.net/users/12345678"])
+
+    # 1. Pixiv filename stored in DB vs gallery-dl PathFormat (where set_filename resets filename="" and build_filename formats it)
+    pixiv_file = folder.path / "pixiv_12345678_12345678_p0.png"
+    _make_patterned_image(96, 96, tweak=0).save(str(pixiv_file), "PNG")
+    # Also create exact duplicate + visually matching JPEG copy (triple group)
+    exact_dup = folder.path / "pixiv_12345678_12345678_p0_copy.png"
+    exact_dup.write_bytes(pixiv_file.read_bytes())
+    visual_jpg = folder.path / "pixiv_12345678_12345678_p0_reencode.jpg"
+    _make_patterned_image(96, 96, tweak=0).save(str(visual_jpg), "JPEG", quality=95)
+
+    folder.db.sync_disk_files(folder.path)
+
+    # All 3 (exact pair + visual match) must merge into ONE group on the first scan
+    groups = find_duplicates([folder], max_hamming=5, include_visual=True)
+    assert len(groups) == 1
+    names_in_grp = {e["item"]["filename"] for e in groups[0]["items"]}
+    assert names_in_grp == {pixiv_file.name, exact_dup.name, visual_jpg.name}
+
+    # Mark pixiv_file as IGNORED_OR_DELETED and verify real gallery-dl PathFormat behavior skips it
+    folder.db.mark_items_as_ignored([dict(folder.db.get_item_by_filename(pixiv_file.name))])
+
+    orig_handle = gdl_job.DownloadJob.handle_url
+    was_patched = getattr(gdl_job.DownloadJob, "_gg_tags_patched", False)
+    downloaded_calls: list[str] = []
+    skips: list[int] = []
+    parsed_fmt = formatter.parse(FILENAME_FORMAT_STRING, util.NONE)
+
+    class _RealLikePathFmt:
+        def __init__(self):
+            self.filename = ""
+            self.extension = ""
+            self.path = ""
+
+        def set_filename(self, kwdict):
+            # Mimic real gallery_dl.path.PathFormat.set_filename clearing self.filename
+            self.filename = ""
+            self.extension = str(kwdict.get("extension") or "")
+
+        def build_filename(self, kwdict):
+            return parsed_fmt.format_map(kwdict)
+
+    try:
+        gdl_job.DownloadJob._gg_tags_patched = False
+
+        def _fake_orig(self, url, kwdict):
+            self.pathfmt.set_filename(kwdict)
+            downloaded_calls.append(self.pathfmt.build_filename(kwdict))
+
+        gdl_job.DownloadJob.handle_url = _fake_orig
+        _patch_downloadjob()
+
+        monkeypatch.setenv("GG_FOLDER_DB_PATH", str(folder.db_path))
+        monkeypatch.delenv("GG_EXCLUDED_TAGS", raising=False)
+        monkeypatch.delenv("GG_REQUIRED_TAGS", raising=False)
+
+        job = SimpleNamespace(pathfmt=_RealLikePathFmt(), handle_skip=lambda: skips.append(1))
+        # Ignored p0 (note raw kwdict["filename"] is just "12345678_p0" without prefix/ext!)
+        gdl_job.DownloadJob.handle_url(
+            job,
+            "https://i.pximg.net/img-original/img/12345678_p0.png",
+            {"category": "pixiv", "id": 12345678, "num": 0, "filename": "12345678_p0", "extension": "png"},
+        )
+        # Allowed p2
+        gdl_job.DownloadJob.handle_url(
+            job,
+            "https://i.pximg.net/img-original/img/12345678_p2.png",
+            {"category": "pixiv", "id": 12345678, "num": 2, "filename": "12345678_p2", "extension": "png"},
+        )
+        assert len(skips) == 1
+        assert len(downloaded_calls) == 1
+        assert "12345678_p2.png" in downloaded_calls[0]
+    finally:
+        gdl_job.DownloadJob.handle_url = orig_handle
+        gdl_job.DownloadJob._gg_tags_patched = was_patched
+
+    # 2. Batch-rendered DuplicatesDialog (>12 groups) keeps delete controls disabled until rendering finishes
+    dlg = DuplicatesDialog([folder], target_folder=None, use_trash=False)
+    fake_groups = [
+        {"reason": "exact", "items": [{"folder": folder, "item": dict(folder.db.get_item_by_filename(exact_dup.name)), "width": 96, "height": 96, "file_size": 100, "mtime": 1.0, "created_at": "", "keep_recommended": True},
+                                      {"folder": folder, "item": dict(folder.db.get_item_by_filename(visual_jpg.name)), "width": 96, "height": 96, "file_size": 90, "mtime": 2.0, "created_at": "", "keep_recommended": False}]}
+        for _ in range(15)
+    ]
+    dlg._groups = fake_groups
+    dlg._render_groups(cancelled=False, synchronous=False)
+    assert dlg.btn_delete_selected.isEnabled() is False
+    assert dlg._selection_tools_bar.isEnabled() is False
+
+    deadline = time.monotonic() + 3.0
+    while dlg._pending_render_groups and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert dlg._selection_tools_bar.isEnabled() is True
+    assert dlg.btn_delete_selected.isEnabled() is True
     dlg.close()

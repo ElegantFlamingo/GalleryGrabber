@@ -1007,24 +1007,42 @@ def _patch_downloadjob() -> None:
         return cands
 
     def patched_handle_url(self, url, kwdict):
+        pathfmt = getattr(self, "pathfmt", None)
+        built_name = ""
+        if pathfmt is not None and isinstance(kwdict, dict):
+            try:
+                if callable(getattr(pathfmt, "set_filename", None)):
+                    pathfmt.set_filename(kwdict)
+                build_fn = getattr(pathfmt, "build_filename", None)
+                if callable(build_fn):
+                    built_name = str(build_fn(kwdict) or "")
+            except Exception:
+                built_name = ""
+
+        cand_sources: list[str] = []
+        if built_name:
+            cand_sources.append(built_name)
+        pf_name = getattr(pathfmt, "filename", None)
+        if pf_name:
+            cand_sources.append(str(pf_name))
+        if isinstance(kwdict, dict) and kwdict.get("filename"):
+            raw_fn = str(kwdict.get("filename") or "")
+            raw_ext = str(kwdict.get("extension") or "").lstrip(".")
+            cand_sources.append(raw_fn)
+            if raw_ext and not raw_fn.lower().endswith(f".{raw_ext.lower()}"):
+                cand_sources.append(f"{raw_fn}.{raw_ext}")
+
         ignored_filenames, ignored_urls = _load_ignored_lookup()
         if ignored_filenames or ignored_urls:
             clean_url = str(url or "").strip()
-            pathfmt = getattr(self, "pathfmt", None)
-            if pathfmt is not None and isinstance(kwdict, dict):
-                try:
-                    pathfmt.set_filename(kwdict)
-                except Exception:
-                    pass
-            cand_name = (
-                getattr(pathfmt, "filename", None)
-                or (kwdict.get("filename") if isinstance(kwdict, dict) else None)
-                or ""
-            )
+            all_cands: set[str] = set()
+            for src in cand_sources:
+                all_cands.update(_candidate_filenames(src))
             url_hit = bool(clean_url and clean_url in ignored_urls)
-            name_hit = bool(cand_name and (_candidate_filenames(str(cand_name)) & ignored_filenames))
+            name_hit = bool(all_cands and (all_cands & ignored_filenames))
             if url_hit or name_hit:
-                print(f"[Ignorado/Deletado] {cand_name or url}", flush=True)
+                display_name = built_name or (cand_sources[0] if cand_sources else "") or url
+                print(f"[Ignorado/Deletado] {display_name}", flush=True)
                 if hasattr(self, "handle_skip"):
                     try:
                         self.handle_skip()
@@ -1043,7 +1061,8 @@ def _patch_downloadjob() -> None:
             )
             if not allowed:
                 fname = (
-                    getattr(getattr(self, "pathfmt", None), "filename", None)
+                    built_name
+                    or getattr(getattr(self, "pathfmt", None), "filename", None)
                     or kwdict.get("filename")
                     or kwdict.get("id")
                     or url

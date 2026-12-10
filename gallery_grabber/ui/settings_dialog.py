@@ -49,11 +49,33 @@ from gallery_grabber.core.auth import (
     test_site_session,
 )
 from gallery_grabber.core.tags import COMMON_TAG_FILTER_PRESETS
-from gallery_grabber.ui.first_boot import detect_available_drives
 from gallery_grabber.ui.tag_filter_widgets import TagChipEditor
 from gallery_grabber.ui.theme import apply_theme, normalize_theme
 from gallery_grabber.ui.icons import get_icon
 from gallery_grabber.ui.dialog_chrome import setup_frameless_dialog_surface, run_non_modal_dialog
+
+
+class _BrowserDetectSignals(QtCore.QObject):
+    finished = QtCore.Signal(int, list)
+
+
+class _BrowserDetectWorker(QtCore.QRunnable):
+    """Detects installed browsers and profiles off the UI thread."""
+
+    def __init__(self, generation: int, signals: _BrowserDetectSignals):
+        super().__init__()
+        self.generation = generation
+        self.signals = signals
+
+    def run(self) -> None:
+        try:
+            browsers = detect_installed_browsers()
+        except Exception:
+            browsers = []
+        try:
+            self.signals.finished.emit(self.generation, browsers)
+        except RuntimeError:
+            pass
 
 
 class _FaviconFetchSignals(QtCore.QObject):
@@ -585,6 +607,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self._favicon_workers: list[_FaviconFetchWorker] = []
         self._pixiv_workers: list[_PixivExchangeWorker] = []
         self._oauth_workers: list[_OAuthTestWorker] = []
+        self._browser_detect_gen: int = 0
+        self._auth_tab_loaded: bool = False
         self._update_check_worker: UpdateCheckWorker | None = None
         self._update_apply_worker: UpdateInstallWorker | UpdateApplyWorker | None = None
         self._last_update_info = None
@@ -593,14 +617,18 @@ class SettingsDialog(QtWidgets.QDialog):
 
         self.selected_default_folder: Path | None = self.config.default_folder
         self.default_folder_changed: bool = False
-        self.available_drives = detect_available_drives()
+        self.available_drives = []
 
         self.setup_ui()
+        if initial_tab == 1:
+            self._ensure_auth_tab_loaded(async_browsers=False)
         if 0 <= initial_tab < self.tabs.count():
+            self.tabs.blockSignals(True)
             self.tabs.setCurrentIndex(initial_tab)
+            self.tabs.blockSignals(False)
+            if initial_tab == 1:
+                QtCore.QTimer.singleShot(0, self._sync_site_row_heights)
 
-        self.refresh_browsers()
-        self.load_current_cookies()
         self._sync_pixiv_token_ui()
 
     def setup_ui(self) -> None:
@@ -615,9 +643,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
         self.tabs = QtWidgets.QTabWidget(self)
         self.tabs.setObjectName("settingsTabs")
-        self.tabs.currentChanged.connect(
-            lambda idx: QtCore.QTimer.singleShot(0, self._sync_site_row_heights) if idx == 1 else None
-        )
+        self.tabs.currentChanged.connect(self._on_settings_tab_changed)
 
         # --- Tab 1: Geral ---
         self.general_tab = QtWidgets.QWidget(self)
@@ -1561,12 +1587,28 @@ class SettingsDialog(QtWidgets.QDialog):
         self.refresh_theme()
         self.theme_changed.emit(theme_key)
 
+    def _on_settings_tab_changed(self, idx: int) -> None:
+        if idx == 1:
+            self._ensure_auth_tab_loaded(async_browsers=True)
+            QtCore.QTimer.singleShot(0, self._sync_site_row_heights)
+
+    def _ensure_auth_tab_loaded(self, async_browsers: bool = True) -> None:
+        if self._auth_tab_loaded:
+            return
+        self._auth_tab_loaded = True
+        if async_browsers:
+            self._refresh_browsers_async()
+        else:
+            self.refresh_browsers()
+        self.load_current_cookies()
+
     def _on_language_combo_changed(self) -> None:
         lang = normalize_language(self.language_combo.currentData())
         self.config.language = lang
         set_language(lang)
         retranslate_all_widgets()
-        self.load_current_cookies(fetch_remote_favicons=False)
+        if self._auth_tab_loaded:
+            self.load_current_cookies(fetch_remote_favicons=False)
         self._on_default_path_changed(self.path_input.text())
         self.refresh_theme()
         self.language_changed.emit(lang)
@@ -1609,10 +1651,10 @@ class SettingsDialog(QtWidgets.QDialog):
         if hasattr(self.dialog_header, "btn_close"):
             self.dialog_header.btn_close.setIcon(get_icon("close", size=14))
 
-    def refresh_browsers(self) -> None:
+    def _apply_detected_browsers(self, browsers: list[dict]) -> None:
         self.browser_combo.blockSignals(True)
         self.browser_combo.clear()
-        self.detected_browsers = detect_installed_browsers()
+        self.detected_browsers = list(browsers or [])
         last = self.config.last_cookie_browser or {}
         last_id = last.get("id", "")
         selected_idx = 0
@@ -1631,6 +1673,33 @@ class SettingsDialog(QtWidgets.QDialog):
             self.btn_extract_browser.setEnabled(False)
         self.browser_combo.blockSignals(False)
         self._on_browser_combo_changed()
+
+    def _refresh_browsers_async(self) -> None:
+        self._browser_detect_gen += 1
+        gen = self._browser_detect_gen
+        self.browser_combo.blockSignals(True)
+        self.browser_combo.clear()
+        self.browser_combo.addItem("Detectando navegadores...", None)
+        self.browser_combo.setEnabled(False)
+        self.btn_extract_browser.setEnabled(False)
+        self.browser_combo.blockSignals(False)
+        signals = _BrowserDetectSignals()
+        signals.finished.connect(
+            self._on_browsers_detected_async,
+            QtCore.Qt.ConnectionType.QueuedConnection,
+        )
+        worker = _BrowserDetectWorker(gen, signals)
+        QtCore.QThreadPool.globalInstance().start(worker)
+
+    @QtCore.Slot(int, list)
+    def _on_browsers_detected_async(self, gen: int, browsers: list) -> None:
+        if self._closing or gen != self._browser_detect_gen:
+            return
+        self._apply_detected_browsers(browsers)
+
+    def refresh_browsers(self) -> None:
+        self._browser_detect_gen += 1
+        self._apply_detected_browsers(detect_installed_browsers())
 
     def _on_browser_combo_changed(self) -> None:
         self.profile_combo.clear()

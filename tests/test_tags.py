@@ -206,6 +206,7 @@ def test_global_search_tag_chips_and_inspector_tag_click(qtbot, tmp_path):
     # Clicking sidebar "Tags" button directly opens Tags & Busca Global view
     win.left_sidebar.btn_tags.click()
     assert win.workspace_stack.currentWidget() is win.global_search_view
+    qtbot.waitUntil(lambda: not win.global_search_view.tag_chips_scroll.isHidden(), timeout=3000)
     assert win.global_search_view.tag_chips_scroll.isHidden() is False
 
     # Open folder f1 and confirm explorer "Importar Tags" button emits sync_tags_requested
@@ -226,6 +227,7 @@ def test_global_search_tag_chips_and_inspector_tag_click(qtbot, tmp_path):
     btn_1girl.click()
     assert win.workspace_stack.currentWidget() is win.global_search_view
     assert win.search_input.text() == "#1girl"
+    qtbot.waitUntil(lambda: "1 resultado(s)" in win.global_search_view.lbl_subtitle.text(), timeout=3000)
     assert "1 resultado(s)" in win.global_search_view.lbl_subtitle.text()
 
     # Global Search top chips visible and booru exclusion query works across all folders
@@ -244,6 +246,7 @@ def test_global_search_tag_chips_and_inspector_tag_click(qtbot, tmp_path):
     assert "#landscape" in drawer._fields["tags"].text()
     drawer._fields["tags"].linkActivated.emit("landscape")
     assert win.search_input.text() == "#landscape"
+    qtbot.waitUntil(lambda: "1 resultado(s)" in win.global_search_view.lbl_subtitle.text(), timeout=3000)
     assert "1 resultado(s)" in win.global_search_view.lbl_subtitle.text()
 
     win.close()
@@ -523,4 +526,41 @@ def test_global_search_ctrl_a_selects_all_beyond_initial_batch_and_120_items(qap
     view._render_next_batch()
     assert len(view._cards) == FEED_BATCH_SIZE * 2
     assert all(card.is_selected is True for card in view._cards)
-    view.close()
+
+
+def test_async_feed_and_global_search_with_recent_items_query(qapp, qtbot, tmp_path):
+    import time
+    from gallery_grabber.ui.views import FeedViewWidget, GlobalSearchViewWidget
+
+    lib = tmp_path / "AsyncViewsLib"
+    lib.mkdir()
+    folder = create_gallery_folder(lib, "AsyncFolder", urls=[])
+    for i in range(5):
+        (folder.path / f"item_{i}.jpg").write_bytes(b"img")
+    folder.db.sync_disk_files(folder.path)
+    items = folder.db.get_items(status="PRESENT")
+    folder.db.add_tags(items[0]["archive_key"], ["faust"])
+
+    recent2 = folder.db.get_recent_items(limit=2)
+    assert len(recent2) == 2
+
+    feed = FeedViewWidget()
+    qtbot.addWidget(feed)
+    feed.refresh_async([folder])
+    deadline = time.monotonic() + 3.0
+    while len(feed._entries) == 0 and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert len(feed._entries) == 5
+
+    gsearch = GlobalSearchViewWidget()
+    qtbot.addWidget(gsearch)
+    gsearch.search_async([folder], "#faust")
+    deadline = time.monotonic() + 3.0
+    while len(gsearch._entries) == 0 and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert len(gsearch._entries) == 1
+    assert gsearch._entries[0][1]["filename"] == items[0]["filename"]
+    feed.close()
+    gsearch.close()

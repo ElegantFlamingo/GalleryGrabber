@@ -1101,6 +1101,15 @@ def test_redesign_inspector_tabs_and_new_folder_live_hints(qapp, tmp_path):
     win.close()
 
 
+def _wait_view(qapp, cond, timeout: float = 3.0) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while not cond() and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+
+
 def test_phase1_eagle_sidebar_and_workspace_views(qapp, tmp_path):
     cfg_file = tmp_path / "cfg_phase1.json"
     default_dir = tmp_path / "collection_phase1"
@@ -1145,6 +1154,7 @@ def test_phase1_eagle_sidebar_and_workspace_views(qapp, tmp_path):
     # Switch workspace views via sidebar
     win.switch_workspace_view("feed")
     assert win.workspace_stack.currentWidget() is win.feed_view
+    _wait_view(qapp, lambda: len(win.feed_view._entries) == 1)
     assert len(win.feed_view._entries) == 1
     assert win.feed_view._entries[0][1]["filename"] == "recent1.png"
 
@@ -1280,7 +1290,7 @@ def test_icon_size_presets_ctrl_wheel_and_feed_multicolumn(qapp, tmp_path):
 
     # 1. Novidades feed must arrange across multiple columns (never stuck in 1 column)
     win.switch_workspace_view("feed")
-    qapp.processEvents()
+    _wait_view(qapp, lambda: len(win.feed_view._cards) > 0)
     cols_used = {
         win.feed_view._grid.getItemPosition(i)[1]
         for i in range(win.feed_view._grid.count())
@@ -1377,7 +1387,7 @@ def test_sidebar_queue_indicator_sync_icon_and_feed_ext_badge(qapp, tmp_path):
 
     # 4. Novidades cards include .EXT badge and folder + size metadata
     win.switch_workspace_view("feed")
-    qapp.processEvents()
+    _wait_view(qapp, lambda: len(win.feed_view._cards) == 1)
     assert len(win.feed_view._cards) == 1
     feed_card = win.feed_view._cards[0]
     assert feed_card.ext_badge.isHidden() is False
@@ -1651,8 +1661,8 @@ def test_phase2_favorites_tags_global_search_and_duplicates_dialog(qapp, tmp_pat
     p_other = f2.path / "retrato_noite.png"
     img_other = QtGui.QImage(48, 48, QtGui.QImage.Format.Format_ARGB32)
     p = QtGui.QPainter(img_other)
-    p.fillRect(0, 0, 24, 48, QtGui.QColor("#111111"))
-    p.fillRect(24, 0, 24, 48, QtGui.QColor("#EEEEEE"))
+    for x in range(0, 48, 8):
+        p.fillRect(x, 0, 8, 48, QtGui.QColor("#EEEEEE") if (x // 8) % 2 == 0 else QtGui.QColor("#111111"))
     p.end()
     img_other.save(str(p_other))
 
@@ -1685,7 +1695,7 @@ def test_phase2_favorites_tags_global_search_and_duplicates_dialog(qapp, tmp_pat
 
     # 2. Live FavoritesViewWidget shows favorited item + tag chips across folders
     win.switch_workspace_view("favorites")
-    qapp.processEvents()
+    _wait_view(qapp, lambda: len(win.favorites_view._entries) == 1)
     assert len(win.favorites_view._entries) == 1
     assert win.favorites_view._entries[0][1]["filename"] == "monte_verde.png"
     assert any("#natureza (2)" in b.text() for b in win.favorites_view._tag_buttons)
@@ -1709,6 +1719,7 @@ def test_phase2_favorites_tags_global_search_and_duplicates_dialog(qapp, tmp_pat
     win.search_input.setText("#natureza")
     win.run_global_search()
     assert win.workspace_stack.currentWidget() is win.global_search_view
+    _wait_view(qapp, lambda: len(win.global_search_view._entries) == 2)
     assert len(win.global_search_view._entries) == 2
 
     win.global_search_view.search_edit.setText("retrato_noite")

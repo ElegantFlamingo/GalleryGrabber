@@ -252,6 +252,9 @@ class _MultiColMediaView(QtWidgets.QWidget):
         self._folders: list = []
         self._entries: list[tuple[object, dict]] = []
         self._folder_items_cache: dict[Path, list[dict]] = {}
+        self._folder_item_pos_cache: dict[Path, dict[str, int]] = {}
+        self._load_generation: int = 0
+        self._pending_query_callbacks: dict[int, object] = {}
         self._rendered_count: int = 0
         self._cards: list[_FeedCard] = []
         self._cards_by_key: dict[tuple[Path, str], _FeedCard] = {}
@@ -538,32 +541,33 @@ class _MultiColMediaView(QtWidgets.QWidget):
         cols, fitted_w = self._compute_feed_metrics()
         start = self._rendered_count
         end = min(len(self._entries), start + max(1, int(batch_size)))
-        for idx in range(start, end):
-            folder, item = self._entries[idx]
-            card = _FeedCard(folder, item, card_width=fitted_w, parent=self._grid_container)
-            all_folder_items = self._folder_items_cache.get(folder.path, [item])
-            key = str(item.get("archive_key") or "")
-            pos_in_folder = next(
-                (i for i, fi in enumerate(all_folder_items) if fi.get("archive_key") == key),
-                0,
-            )
-            card.clicked.connect(
-                lambda f=folder, lst=all_folder_items, i=pos_in_folder: self.media_opened.emit(f, lst, i)
-            )
-            if key:
-                card.selection_clicked.connect(
-                    lambda is_c, is_s, f=folder, it=item: self._on_card_selection_clicked(f, it, is_c, is_s)
+        self._grid_container.setUpdatesEnabled(False)
+        try:
+            for idx in range(start, end):
+                folder, item = self._entries[idx]
+                card = _FeedCard(folder, item, card_width=fitted_w, parent=self._grid_container)
+                all_folder_items = self._folder_items_cache.get(folder.path, [item])
+                key = str(item.get("archive_key") or "")
+                pos_in_folder = self._folder_item_pos_cache.get(folder.path, {}).get(key, 0)
+                card.clicked.connect(
+                    lambda f=folder, lst=all_folder_items, i=pos_in_folder: self.media_opened.emit(f, lst, i)
                 )
-            card.favorite_toggled.connect(lambda _f, _it, _st: self.favorite_changed.emit())
-            card.context_menu_requested.connect(self._on_card_context_menu)
-            self._cards.append(card)
-            if key:
-                ck = (folder.path, key)
-                self._cards_by_key[ck] = card
-                if ck in self.selected_keys:
-                    card.set_selected(True)
-            self._grid.addWidget(card, idx // cols, idx % cols)
-        self._rendered_count = end
+                if key:
+                    card.selection_clicked.connect(
+                        lambda is_c, is_s, f=folder, it=item: self._on_card_selection_clicked(f, it, is_c, is_s)
+                    )
+                card.favorite_toggled.connect(lambda _f, _it, _st: self.favorite_changed.emit())
+                card.context_menu_requested.connect(self._on_card_context_menu)
+                self._cards.append(card)
+                if key:
+                    ck = (folder.path, key)
+                    self._cards_by_key[ck] = card
+                    if ck in self.selected_keys:
+                        card.set_selected(True)
+                self._grid.addWidget(card, idx // cols, idx % cols)
+            self._rendered_count = end
+        finally:
+            self._grid_container.setUpdatesEnabled(True)
         self._visible_thumb_timer.start()
         return end - start
 
@@ -578,6 +582,14 @@ class _MultiColMediaView(QtWidgets.QWidget):
         self._clear_grid()
         self._entries = entries
         self._folder_items_cache = folder_items_cache
+        self._folder_item_pos_cache = {
+            fpath: {
+                str(fi.get("archive_key") or ""): i
+                for i, fi in enumerate(flist)
+                if fi.get("archive_key")
+            }
+            for fpath, flist in folder_items_cache.items()
+        }
         self._update_slideshow_buttons()
 
         if not entries:
@@ -835,6 +847,48 @@ class _MultiColMediaView(QtWidgets.QWidget):
             self._delete_single_item(folder, item)
 
 
+    def _start_async_query(self, query_fn, on_ready) -> None:
+        self._load_generation += 1
+        gen = self._load_generation
+        self._pending_query_callbacks[gen] = on_ready
+        signals = _ViewQuerySignals()
+        signals.finished.connect(
+            self._on_async_query_finished,
+            QtCore.Qt.ConnectionType.QueuedConnection,
+        )
+        worker = _ViewQueryWorker(gen, query_fn, signals)
+        self.thread_pool.start(worker)
+
+    @QtCore.Slot(int, object)
+    def _on_async_query_finished(self, gen: int, payload: object) -> None:
+        cb = self._pending_query_callbacks.pop(gen, None)
+        if gen != self._load_generation or cb is None:
+            return
+        cb(payload)
+
+
+class _ViewQuerySignals(QtCore.QObject):
+    finished = QtCore.Signal(int, object)
+
+
+class _ViewQueryWorker(QtCore.QRunnable):
+    def __init__(self, generation: int, fn, signals: _ViewQuerySignals):
+        super().__init__()
+        self.generation = generation
+        self.fn = fn
+        self.signals = signals
+
+    def run(self) -> None:
+        try:
+            result = self.fn()
+        except Exception:
+            result = None
+        try:
+            self.signals.finished.emit(self.generation, result)
+        except RuntimeError:
+            pass
+
+
 class FeedViewWidget(_MultiColMediaView):
     """Chronological feed of the most recently downloaded media across all galleries."""
 
@@ -844,7 +898,7 @@ class FeedViewWidget(_MultiColMediaView):
 
     def _setup_ui(self) -> None:
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 8)
+        layout.setContentsMargins(16, 12, 16, 0)
         layout.setSpacing(12)
 
         header = QtWidgets.QFrame(self)
@@ -956,30 +1010,33 @@ class FeedViewWidget(_MultiColMediaView):
         self.tag_chips_layout.addStretch(1)
         self.tag_chips_scroll.setVisible(True)
 
-    def refresh(self, folders: list | None = None) -> None:
-        if folders is not None:
-            self._folders = list(folders)
-
-        only_unseen = self.btn_only_unseen.isChecked()
+    @staticmethod
+    def _collect_feed_data(folders: list, only_unseen: bool) -> tuple[list[tuple[object, dict]], dict[Path, list[dict]]]:
         collected: list[tuple[object, dict]] = []
         folder_items_cache: dict[Path, list[dict]] = {}
-
-        for folder in self._folders:
+        for folder in folders:
             try:
-                rows = [dict(r) for r in folder.db.get_items(status="PRESENT")]
+                if hasattr(folder.db, "get_recent_items"):
+                    rows = [dict(r) for r in folder.db.get_recent_items(limit=80, only_unseen=only_unseen)]
+                else:
+                    rows = [dict(r) for r in folder.db.get_items(status="PRESENT")]
+                    if only_unseen:
+                        rows = [r for r in rows if not r.get("is_seen", 0)]
             except Exception:
                 continue
             folder_items_cache[folder.path] = rows
             for row in rows:
-                if only_unseen and row.get("is_seen", 0):
-                    continue
                 collected.append((folder, row))
-
         collected.sort(
             key=lambda pair: (str(pair[1].get("created_at") or ""), int(pair[1].get("id") or 0)),
             reverse=True,
         )
-        entries = collected[:80]
+        return collected[:80], folder_items_cache
+
+    def _apply_feed_data(self, payload) -> None:
+        if not payload:
+            return
+        entries, folder_items_cache = payload
         count = len(entries)
         self.lbl_subtitle.setText(
             "0 itens recentes encontrados"
@@ -992,6 +1049,25 @@ class FeedViewWidget(_MultiColMediaView):
             empty_icon="sparkles",
             empty_title="Nenhuma novidade para mostrar",
             empty_desc="Baixe conteúdos em suas pastas para acompanhar as últimas atualizações aqui.",
+        )
+
+    def refresh(self, folders: list | None = None) -> None:
+        if folders is not None:
+            self._folders = list(folders)
+        self._load_generation += 1
+        only_unseen = self.btn_only_unseen.isChecked()
+        payload = self._collect_feed_data(self._folders, only_unseen)
+        self._apply_feed_data(payload)
+
+    def refresh_async(self, folders: list | None = None) -> None:
+        if folders is not None:
+            self._folders = list(folders)
+        snapshot = list(self._folders)
+        only_unseen = self.btn_only_unseen.isChecked()
+        self.lbl_subtitle.setText("Carregando novidades...")
+        self._start_async_query(
+            lambda: self._collect_feed_data(snapshot, only_unseen),
+            self._apply_feed_data,
         )
 
     def refresh_theme(self) -> None:
@@ -1014,7 +1090,7 @@ class FavoritesViewWidget(_MultiColMediaView):
 
     def _setup_ui(self) -> None:
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 8)
+        layout.setContentsMargins(16, 12, 16, 0)
         layout.setSpacing(10)
 
         header = QtWidgets.QFrame(self)
@@ -1115,16 +1191,15 @@ class FavoritesViewWidget(_MultiColMediaView):
         self._active_tag = tag
         self.refresh()
 
-    def refresh(self, folders: list | None = None) -> None:
-        if folders is not None:
-            self._folders = list(folders)
-
-        q = self.search_filter.text().strip().lower().lstrip("#")
+    @staticmethod
+    def _collect_favorites_data(
+        folders: list, q: str, active_tag: str
+    ) -> tuple[list[tuple[object, dict]], dict[Path, list[dict]], dict[str, int]]:
         tag_counts: dict[str, int] = {}
         collected: list[tuple[object, dict]] = []
         folder_items_cache: dict[Path, list[dict]] = {}
 
-        for folder in self._folders:
+        for folder in folders:
             try:
                 rows = [dict(r) for r in folder.db.get_items(status="PRESENT")]
             except Exception:
@@ -1135,8 +1210,8 @@ class FavoritesViewWidget(_MultiColMediaView):
                 for t in item_tags:
                     tag_counts[t] = tag_counts.get(t, 0) + 1
 
-                if self._active_tag:
-                    if self._active_tag not in item_tags:
+                if active_tag:
+                    if active_tag not in item_tags:
                         continue
                 else:
                     if not row.get("is_favorite", 0):
@@ -1151,12 +1226,18 @@ class FavoritesViewWidget(_MultiColMediaView):
 
                 collected.append((folder, row))
 
-        self._rebuild_tag_chips(tag_counts)
         collected.sort(
             key=lambda pair: (str(pair[1].get("updated_at") or ""), int(pair[1].get("id") or 0)),
             reverse=True,
         )
+        return collected, folder_items_cache, tag_counts
 
+    def _apply_favorites_data(self, payload) -> None:
+        if not payload:
+            return
+        collected, folder_items_cache, tag_counts = payload
+        q = self.search_filter.text().strip().lower().lstrip("#")
+        self._rebuild_tag_chips(tag_counts)
         count = len(collected)
         if self._active_tag:
             self.lbl_subtitle.setText(f"{count} item(ns) com a tag #{self._active_tag}")
@@ -1169,6 +1250,26 @@ class FavoritesViewWidget(_MultiColMediaView):
             empty_icon="star",
             empty_title="Nenhum favorito encontrado" if (q or self._active_tag) else "Nenhum favorito ainda",
             empty_desc="Clique na estrela (ou pressione F no visualizador) e adicione tags nas suas mídias favoritas.",
+        )
+
+    def refresh(self, folders: list | None = None) -> None:
+        if folders is not None:
+            self._folders = list(folders)
+        self._load_generation += 1
+        q = self.search_filter.text().strip().lower().lstrip("#")
+        payload = self._collect_favorites_data(self._folders, q, self._active_tag)
+        self._apply_favorites_data(payload)
+
+    def refresh_async(self, folders: list | None = None) -> None:
+        if folders is not None:
+            self._folders = list(folders)
+        snapshot = list(self._folders)
+        q = self.search_filter.text().strip().lower().lstrip("#")
+        active_tag = self._active_tag
+        self.lbl_subtitle.setText("Carregando favoritos...")
+        self._start_async_query(
+            lambda: self._collect_favorites_data(snapshot, q, active_tag),
+            self._apply_favorites_data,
         )
 
     def refresh_theme(self) -> None:
@@ -1193,7 +1294,7 @@ class GlobalSearchViewWidget(_MultiColMediaView):
 
     def _setup_ui(self) -> None:
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 8)
+        layout.setContentsMargins(16, 12, 16, 0)
         layout.setSpacing(12)
 
         header = QtWidgets.QFrame(self)
@@ -1347,19 +1448,25 @@ class GlobalSearchViewWidget(_MultiColMediaView):
         self.search_edit.blockSignals(False)
         self.refresh()
 
-    def refresh(self, folders: list | None = None) -> None:
-        if folders is not None:
-            self._folders = list(folders)
+    def search_async(self, folders: list, query: str) -> None:
+        self._folders = list(folders)
+        self._user_editing = False
+        self._search_debounce_timer.stop()
+        self._query = (query or "").strip()
+        self.search_edit.blockSignals(True)
+        self.search_edit.setText(self._query)
+        self.search_edit.blockSignals(False)
+        self.refresh_async()
 
-        mtype = self.combo_type.currentData()
-        only_fav = self.btn_only_favorites.isChecked()
-        only_unseen = self.btn_only_unseen.isChecked()
-
+    @staticmethod
+    def _collect_search_data(
+        folders: list, query: str, mtype: str, only_fav: bool, only_unseen: bool
+    ) -> tuple[list[tuple[object, dict]], dict[Path, list[dict]], dict[str, int]]:
         matches: list[tuple[object, dict]] = []
         folder_items_cache: dict[Path, list[dict]] = {}
         tag_counts: dict[str, int] = {}
 
-        for folder in self._folders:
+        for folder in folders:
             try:
                 rows = [dict(r) for r in folder.db.get_items(status="PRESENT")]
             except Exception:
@@ -1375,17 +1482,21 @@ class GlobalSearchViewWidget(_MultiColMediaView):
                     continue
                 if mtype and mtype != "all" and row.get("media_type") != mtype:
                     continue
-                if self._query and not item_matches_search_query(row, ftitle, self._query):
+                if query and not item_matches_search_query(row, ftitle, query):
                     continue
                 matches.append((folder, row))
-
-        self._rebuild_tag_chips(tag_counts)
 
         matches.sort(
             key=lambda pair: (str(pair[1].get("created_at") or ""), int(pair[1].get("id") or 0)),
             reverse=True,
         )
-        entries = matches
+        return matches, folder_items_cache, tag_counts
+
+    def _apply_search_data(self, payload) -> None:
+        if not payload:
+            return
+        matches, folder_items_cache, tag_counts = payload
+        self._rebuild_tag_chips(tag_counts)
         if self._query:
             self.lbl_subtitle.setText(f'{len(matches)} resultado(s) para "{self._query}"')
         else:
@@ -1393,11 +1504,35 @@ class GlobalSearchViewWidget(_MultiColMediaView):
                 f"{len(matches)} mídia(s) • Clique em uma tag abaixo ou digite #tag1 #tag2 -excluir"
             )
         self._render_entries(
-            entries,
+            matches,
             folder_items_cache,
             empty_icon="search",
             empty_title="Nenhum resultado encontrado",
             empty_desc="Tente outro termo, nome de pasta, extensão ou #tag.",
+        )
+
+    def refresh(self, folders: list | None = None) -> None:
+        if folders is not None:
+            self._folders = list(folders)
+        self._load_generation += 1
+        mtype = self.combo_type.currentData()
+        only_fav = self.btn_only_favorites.isChecked()
+        only_unseen = self.btn_only_unseen.isChecked()
+        payload = self._collect_search_data(self._folders, self._query, mtype, only_fav, only_unseen)
+        self._apply_search_data(payload)
+
+    def refresh_async(self, folders: list | None = None) -> None:
+        if folders is not None:
+            self._folders = list(folders)
+        snapshot = list(self._folders)
+        query = self._query
+        mtype = self.combo_type.currentData()
+        only_fav = self.btn_only_favorites.isChecked()
+        only_unseen = self.btn_only_unseen.isChecked()
+        self.lbl_subtitle.setText("Pesquisando nas galerias...")
+        self._start_async_query(
+            lambda: self._collect_search_data(snapshot, query, mtype, only_fav, only_unseen),
+            self._apply_search_data,
         )
 
     def refresh_theme(self) -> None:

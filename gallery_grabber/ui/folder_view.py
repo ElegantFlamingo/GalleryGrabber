@@ -1526,7 +1526,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
 
     def setup_ui(self) -> None:
         root_layout = QtWidgets.QVBoxLayout(self)
-        root_layout.setContentsMargins(16, 12, 16, 16)
+        root_layout.setContentsMargins(16, 12, 16, 0)
         root_layout.setSpacing(10)
 
         # Library Root Size Controls Bar (visible when browsing folders at home)
@@ -2118,7 +2118,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
     def _init_library_grid_container(self) -> None:
         self._library_container = QtWidgets.QWidget()
         self._library_outer_layout = QtWidgets.QVBoxLayout(self._library_container)
-        self._library_outer_layout.setContentsMargins(0, 0, 0, 0)
+        self._library_outer_layout.setContentsMargins(0, 0, 0, 14)
         self._library_outer_layout.setSpacing(12)
 
         self._library_flow_layout = QtWidgets.QGridLayout()
@@ -2133,7 +2133,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
     def _init_folder_grid_container(self) -> None:
         self._folder_container = QtWidgets.QWidget()
         self._folder_outer_layout = QtWidgets.QVBoxLayout(self._folder_container)
-        self._folder_outer_layout.setContentsMargins(0, 0, 0, 0)
+        self._folder_outer_layout.setContentsMargins(0, 0, 0, 14)
         self._folder_outer_layout.setSpacing(12)
 
         self._folder_flow_layout = QtWidgets.QGridLayout()

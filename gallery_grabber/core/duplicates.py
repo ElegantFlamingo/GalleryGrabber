@@ -282,22 +282,45 @@ def find_duplicates(
         if hp:
             by_hash.setdefault(hp, []).append(rec)
 
+    def _rec_uid(rec: dict) -> tuple[int, str, str]:
+        it = rec["item"]
+        return (
+            id(rec["folder"]),
+            str(it.get("archive_key") or ""),
+            str(it.get("relative_path") or it.get("filename") or ""),
+        )
+
+    exact_buckets: list[list[dict]] = []
+    exact_rep_to_bucket: dict[tuple[int, str, str], int] = {}
+
     for b_idx, (_hp, bucket) in enumerate(by_hash.items()):
         if b_idx % 50 == 0 and callable(cancel_check) and cancel_check():
             return groups
         if len(bucket) < 2:
             continue
         for rec in bucket:
-            accounted_ids.add(id(rec))
             if rec["item"].get("media_type") == "image":
                 reader = QtGui.QImageReader(str(rec["path"]))
                 reader.setAutoTransform(True)
                 sz = reader.size()
                 if sz.isValid():
                     rec["width"], rec["height"] = sz.width(), sz.height()
-        groups.append(_format_duplicate_group("exact", bucket))
+        ranked = sorted(
+            bucket,
+            key=lambda r: (r["width"] * r["height"], r["file_size"]),
+            reverse=True,
+        )
+        # Keep the best representative eligible for Pass B visual hashing so a 3rd visually
+        # identical file (e.g., different format/re-encode) is merged in this same scan.
+        rep = ranked[0]
+        for extra in ranked[1:]:
+            accounted_ids.add(id(extra))
+        exact_rep_to_bucket[_rec_uid(rep)] = len(exact_buckets)
+        exact_buckets.append(list(ranked))
 
     if not include_visual:
+        for b in exact_buckets:
+            groups.append(_format_duplicate_group("exact", b))
         _emit_progress(progress_callback, total_records, total_records, "Verificação concluída.")
         return groups
 
@@ -400,7 +423,64 @@ def find_duplicates(
         return groups
 
     _emit_progress(progress_callback, total_cand, total_cand, "Agrupando mídias semelhantes...")
-    groups.extend(_find_visual_clusters(hashed_imgs, max_hamming, reason="visual", cancel_check=cancel_check))
-    groups.extend(_find_visual_clusters(hashed_videos, max_hamming, reason="visual_video", cancel_check=cancel_check))
+    rec_by_uid: dict[tuple[int, str, str], dict] = {_rec_uid(rec): rec for rec in records}
+    visual_clusters = _find_visual_clusters(hashed_imgs, max_hamming, reason="visual", cancel_check=cancel_check)
+    visual_clusters.extend(_find_visual_clusters(hashed_videos, max_hamming, reason="visual_video", cancel_check=cancel_check))
+
+    merged_exact: list[tuple[str, list[dict]] | None] = [("exact", list(b)) for b in exact_buckets]
+    extra_visual_groups: list[dict] = []
+
+    for vgrp in visual_clusters:
+        v_recs: list[dict] = []
+        hit_bucket_indices: list[int] = []
+        for entry in vgrp.get("items", []):
+            uid = (
+                id(entry["folder"]),
+                str(entry["item"].get("archive_key") or ""),
+                str(entry["item"].get("relative_path") or entry["item"].get("filename") or ""),
+            )
+            rec = rec_by_uid.get(uid)
+            if rec is not None:
+                v_recs.append(rec)
+            b_idx = exact_rep_to_bucket.get(uid)
+            if b_idx is not None and b_idx not in hit_bucket_indices:
+                hit_bucket_indices.append(b_idx)
+
+        if not hit_bucket_indices:
+            extra_visual_groups.append(vgrp)
+            continue
+
+        primary_idx = min(hit_bucket_indices)
+        primary_pair = merged_exact[primary_idx]
+        combined: list[dict] = list(primary_pair[1]) if primary_pair is not None else []
+        seen_uids = {_rec_uid(r) for r in combined}
+
+        for sec_idx in hit_bucket_indices:
+            if sec_idx == primary_idx:
+                continue
+            sec_pair = merged_exact[sec_idx]
+            if sec_pair is not None:
+                for r in sec_pair[1]:
+                    u = _rec_uid(r)
+                    if u not in seen_uids:
+                        seen_uids.add(u)
+                        combined.append(r)
+                merged_exact[sec_idx] = None
+                for k, v in list(exact_rep_to_bucket.items()):
+                    if v == sec_idx:
+                        exact_rep_to_bucket[k] = primary_idx
+
+        for r in v_recs:
+            u = _rec_uid(r)
+            if u not in seen_uids:
+                seen_uids.add(u)
+                combined.append(r)
+
+        merged_exact[primary_idx] = (vgrp["reason"], combined)
+
+    for pair in merged_exact:
+        if pair is not None and len(pair[1]) >= 2:
+            groups.append(_format_duplicate_group(pair[0], pair[1]))
+    groups.extend(extra_visual_groups)
     _emit_progress(progress_callback, total_cand, total_cand, "Concluído.")
     return groups

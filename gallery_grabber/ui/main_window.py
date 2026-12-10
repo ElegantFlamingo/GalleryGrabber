@@ -520,7 +520,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # 3. Main Body (Center Explorer/Footer + Right Inspector Dock)
         body_widget = QtWidgets.QWidget(self)
         body_layout = QtWidgets.QHBoxLayout(body_widget)
-        body_layout.setContentsMargins(0, 0, 8, 8)
+        body_layout.setContentsMargins(0, 0, 8, 0)
         body_layout.setSpacing(6)
 
         # Collapsible Eagle / Apple Photos Left Sidebar
@@ -1276,15 +1276,15 @@ class MainWindow(QtWidgets.QMainWindow):
         elif section == "feed":
             self._record_nav_section("feed")
             self.workspace_stack.setCurrentWidget(self.feed_view)
-            self.feed_view.refresh(self.folders)
+            self.feed_view.refresh_async(self.folders)
         elif section == "favorites":
             self._record_nav_section("favorites")
             self.workspace_stack.setCurrentWidget(self.favorites_view)
-            self.favorites_view.refresh(self.folders)
+            self.favorites_view.refresh_async(self.folders)
         elif section == "tags":
             self._record_nav_section("tags")
             self.workspace_stack.setCurrentWidget(self.global_search_view)
-            self.global_search_view.refresh(self.folders)
+            self.global_search_view.refresh_async(self.folders)
             self.global_search_view.search_edit.setFocus()
         elif section == "queue":
             self._record_nav_section("queue")
@@ -1299,7 +1299,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._record_nav_section("tags")
         self.left_sidebar.set_active_section("tags")
         self.workspace_stack.setCurrentWidget(self.global_search_view)
-        self.global_search_view.search(self.folders, query)
+        self.global_search_view.search_async(self.folders, query)
 
     def search_by_tag(self, tag: str) -> None:
         clean = str(tag or "").strip().lstrip("#")
