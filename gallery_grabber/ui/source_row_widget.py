@@ -311,6 +311,7 @@ class SourceListWidget(QtWidgets.QListWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._drop_insert_row: int = -1
+        self._drag_src_row: int = -1
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
         self.setDropIndicatorShown(False)
@@ -325,6 +326,47 @@ class SourceListWidget(QtWidgets.QListWidget):
             "QListWidget::item:selected { background: transparent; border: none; }"
         )
 
+    def startDrag(self, supportedActions: QtCore.Qt.DropAction) -> None:
+        item = self.currentItem()
+        if item is None:
+            selected = self.selectedItems()
+            item = selected[0] if selected else None
+        if item is None:
+            return
+
+        src_row = self.row(item)
+        if src_row < 0:
+            return
+        self._drag_src_row = src_row
+
+        mime = QtCore.QMimeData()
+        mime.setData(
+            "application/x-gallerygrabber-source-row",
+            str(src_row).encode("utf-8"),
+        )
+        drag = QtGui.QDrag(self)
+        drag.setMimeData(mime)
+
+        row_widget = self.itemWidget(item)
+        if row_widget is not None and row_widget.width() > 0 and row_widget.height() > 0:
+            src_pix = row_widget.grab()
+            translucent = QtGui.QPixmap(src_pix.size())
+            translucent.fill(QtCore.Qt.GlobalColor.transparent)
+            p = QtGui.QPainter(translucent)
+            p.setOpacity(0.82)
+            p.drawPixmap(0, 0, src_pix)
+            p.end()
+            drag.setPixmap(translucent)
+            drag.setHotSpot(QtCore.QPoint(24, row_widget.height() // 2))
+
+        try:
+            drag.exec(QtCore.Qt.DropAction.MoveAction)
+        finally:
+            self._drag_src_row = -1
+            if self._drop_insert_row != -1:
+                self._drop_insert_row = -1
+                self.viewport().update()
+
     def _compute_drop_row(self, y: int) -> int:
         """Returns the single insertion slot [0..count] by comparing y to each card's midpoint."""
         for i in range(self.count()):
@@ -333,11 +375,36 @@ class SourceListWidget(QtWidgets.QListWidget):
                 return i
         return self.count()
 
+    def dragEnterEvent(self, event: QtGui.QDragEnterEvent) -> None:
+        if event.source() is not self:
+            event.ignore()
+            return
+        event.setDropAction(QtCore.Qt.DropAction.MoveAction)
+        event.accept()
+
     def dragMoveEvent(self, event: QtGui.QDragMoveEvent) -> None:
-        super().dragMoveEvent(event)
+        if event.source() is not self:
+            event.ignore()
+            return
+
+        event.setDropAction(QtCore.Qt.DropAction.MoveAction)
+        event.accept()
+
+        y = int(event.position().y())
+        vbar = self.verticalScrollBar()
+        if vbar is not None and vbar.maximum() > vbar.minimum():
+            if y < 24:
+                vbar.setValue(vbar.value() - 12)
+            elif y > self.viewport().height() - 24:
+                vbar.setValue(vbar.value() + 12)
+
         curr = self.currentItem()
-        src_row = self.row(curr) if curr is not None else -1
-        slot = self._compute_drop_row(int(event.position().y()))
+        src_row = (
+            self._drag_src_row
+            if self._drag_src_row >= 0
+            else (self.row(curr) if curr is not None else -1)
+        )
+        slot = self._compute_drop_row(y)
         if src_row >= 0 and slot in (src_row, src_row + 1):
             slot = -1
         if slot != self._drop_insert_row:
@@ -348,15 +415,23 @@ class SourceListWidget(QtWidgets.QListWidget):
         if self._drop_insert_row != -1:
             self._drop_insert_row = -1
             self.viewport().update()
-        super().dragLeaveEvent(event)
+        event.accept()
 
     def dropEvent(self, event: QtGui.QDropEvent) -> None:
-        curr = self.currentItem()
-        if curr is None:
-            selected = self.selectedItems()
-            curr = selected[0] if selected else None
-        src_row = self.row(curr) if curr is not None else -1
-        moved_url = str(curr.data(QtCore.Qt.ItemDataRole.UserRole) or "") if curr is not None else ""
+        if event.source() is not self:
+            event.ignore()
+            return
+
+        src_row = self._drag_src_row
+        if src_row < 0:
+            curr = self.currentItem()
+            if curr is None:
+                selected = self.selectedItems()
+                curr = selected[0] if selected else None
+            src_row = self.row(curr) if curr is not None else -1
+
+        item = self.item(src_row) if 0 <= src_row < self.count() else None
+        moved_url = str(item.data(QtCore.Qt.ItemDataRole.UserRole) or "") if item is not None else ""
 
         dst_slot = self._compute_drop_row(int(event.position().y()))
         self._drop_insert_row = -1
@@ -369,8 +444,7 @@ class SourceListWidget(QtWidgets.QListWidget):
         target_idx = dst_slot if dst_slot <= src_row else dst_slot - 1
         target_idx = max(0, min(self.count() - 1, target_idx))
         if target_idx == src_row:
-            event.setDropAction(QtCore.Qt.DropAction.MoveAction)
-            event.accept()
+            event.ignore()
             return
 
         urls = [

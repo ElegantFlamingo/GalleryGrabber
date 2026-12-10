@@ -9,7 +9,7 @@ import os
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import pytest
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from gallery_grabber.core.config import AppConfig
 from gallery_grabber.core.downloader import GalleryDLDownloader
@@ -315,4 +315,56 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
     rebuilt_0 = dlg.sources_list.itemWidget(dlg.sources_list.item(0))
     assert isinstance(rebuilt_0, SourceRowWidget)
     assert rebuilt_0.url == u1
+
+    class _DragMoveEv(QtGui.QDragMoveEvent):
+        def __init__(self, pos: QtCore.QPoint, owner):
+            super().__init__(
+                pos,
+                QtCore.Qt.DropAction.MoveAction,
+                QtCore.QMimeData(),
+                QtCore.Qt.MouseButton.LeftButton,
+                QtCore.Qt.KeyboardModifier.NoModifier,
+            )
+            self._owner = owner
+
+        def source(self):
+            return self._owner
+
+    class _DropEv(QtGui.QDropEvent):
+        def __init__(self, pos: QtCore.QPoint, owner):
+            super().__init__(
+                QtCore.QPointF(pos),
+                QtCore.Qt.DropAction.MoveAction,
+                QtCore.QMimeData(),
+                QtCore.Qt.MouseButton.LeftButton,
+                QtCore.Qt.KeyboardModifier.NoModifier,
+            )
+            self._owner = owner
+
+        def source(self):
+            return self._owner
+
+    # Hovering over a no-op position keeps MoveAction accepted (no red forbidden cursor)
+    dlg.sources_list.setCurrentRow(0)
+    r0_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(0))
+    r2_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(2))
+    move_ev = _DragMoveEv(r0_now.center(), dlg.sources_list)
+    dlg.sources_list.dragMoveEvent(move_ev)
+    assert move_ev.isAccepted() is True
+    assert dlg.sources_list._drop_insert_row == -1
+
+    # Dropping in a no-op area keeps all 3 cards intact (never vanishes)
+    drop_noop = _DropEv(r0_now.center(), dlg.sources_list)
+    dlg.sources_list.dropEvent(drop_noop)
+    qapp.processEvents()
+    assert dlg.sources_list.count() == 3
+    assert [s["url"] for s in folder.sources] == [u1, u3, u2]
+
+    # Dropping at a valid slot moves item 0 to the end and preserves count == 3
+    dlg.sources_list.setCurrentRow(0)
+    drop_end = _DropEv(QtCore.QPoint(r2_now.center().x(), r2_now.bottom() + 2), dlg.sources_list)
+    dlg.sources_list.dropEvent(drop_end)
+    qapp.processEvents()
+    assert dlg.sources_list.count() == 3
+    assert [s["url"] for s in folder.sources] == [u3, u2, u1]
     dlg.close()
