@@ -547,6 +547,71 @@ class SkeletonFolderCard(QtWidgets.QFrame):
         event.ignore()
 
 
+class _FloatingGearButton(QtWidgets.QPushButton):
+    """Custom-painted rounded squircle gear button resilient to inherited QSS sizing."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("folderCardSettingsBtn")
+        self.setFixedSize(32, 32)
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setStyleSheet("background: transparent; border: none;")
+        self._hovered = False
+        self._pressed = False
+        self._gear_pix = get_pixmap("settings", color="#FFFFFF", size=16)
+
+    def enterEvent(self, event: QtGui.QEnterEvent) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: QtCore.QEvent) -> None:
+        self._hovered = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
+        if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:
+        self._pressed = False
+        self.update()
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event: QtGui.QPaintEvent) -> None:
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        rect = QtCore.QRectF(1.0, 1.0, max(4.0, float(self.width()) - 2.0), max(4.0, float(self.height()) - 2.0))
+        accent = QtGui.QColor(get_accent_color())
+        if self._pressed:
+            bg = accent.darker(120)
+            border = accent
+        elif self._hovered:
+            bg = accent
+            border = accent
+        else:
+            bg = QtGui.QColor(20, 20, 24, 210)
+            border = QtGui.QColor(255, 255, 255, 62)
+
+        painter.setPen(QtGui.QPen(border, 1.0))
+        painter.setBrush(bg)
+        painter.drawRoundedRect(rect, 10.0, 10.0)
+
+        if not self._gear_pix.isNull():
+            logical_w = self._gear_pix.width() / (self._gear_pix.devicePixelRatio() or 1.0)
+            logical_h = self._gear_pix.height() / (self._gear_pix.devicePixelRatio() or 1.0)
+            px = int(round((self.width() - logical_w) / 2.0))
+            py = int(round((self.height() - logical_h) / 2.0))
+            painter.drawPixmap(px, py, self._gear_pix)
+        painter.end()
+
+
 class FolderCard(QtWidgets.QFrame):
     clicked = QtCore.Signal(object, bool, bool)  # GalleryFolder, is_ctrl, is_shift
     double_clicked = QtCore.Signal(object)
@@ -674,12 +739,7 @@ class FolderCard(QtWidgets.QFrame):
             top_row.addWidget(self.sync_icon_badge)
         top_row.addStretch()
 
-        self.btn_settings = QtWidgets.QPushButton(self.cover_canvas)
-        self.btn_settings.setObjectName("folderCardSettingsBtn")
-        self.btn_settings.setIcon(get_icon("settings", color="#FFFFFF", size=14))
-        self.btn_settings.setFixedSize(28, 28)
-        self.btn_settings.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.btn_settings.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.btn_settings = _FloatingGearButton(self.cover_canvas)
         self.btn_settings.setToolTip("Configurações da Pasta")
         self.btn_settings.setVisible(False)
         self.btn_settings.clicked.connect(lambda: self.settings_requested.emit(self.folder))
@@ -1496,6 +1556,7 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self.empty_state_label: QtWidgets.QLabel | None = None
         self._active_archive_key_filter: set[str] | None = None
         self._active_archive_key_filter_label: str = ""
+        self._sel_bar_anim: QtCore.QPropertyAnimation | None = None
 
         self._resize_timer = QtCore.QTimer(self)
         self._resize_timer.setSingleShot(True)
@@ -1832,57 +1893,70 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self._view_stack.setCurrentIndex(0)
         root_layout.addWidget(self._view_stack, stretch=1)
 
-        # Floating/Bottom Dynamic Selection & Ephemeral Slideshow Basket Bar
+        # Floating Centered Selection & Ephemeral Slideshow Pill Island
         self.selection_bar = QtWidgets.QFrame(self)
         self.selection_bar.setObjectName("selectionActionBar")
-        self.selection_bar.setFixedHeight(48)
+        self.selection_bar.setFixedHeight(40)
         self.selection_bar.setVisible(False)
+        sel_shadow = QtWidgets.QGraphicsDropShadowEffect(self.selection_bar)
+        sel_shadow.setBlurRadius(22)
+        sel_shadow.setOffset(0, 6)
+        sel_shadow.setColor(QtGui.QColor(0, 0, 0, 130))
+        self.selection_bar.setGraphicsEffect(sel_shadow)
+
         sel_layout = QtWidgets.QHBoxLayout(self.selection_bar)
-        sel_layout.setContentsMargins(14, 0, 10, 0)
-        sel_layout.setSpacing(8)
+        sel_layout.setContentsMargins(10, 0, 8, 0)
+        sel_layout.setSpacing(6)
 
         self.lbl_selection_summary = QtWidgets.QLabel("", self.selection_bar)
-        self.lbl_selection_summary.setObjectName("cardTitle")
+        self.lbl_selection_summary.setObjectName("selectionSummaryPill")
         sel_layout.addWidget(self.lbl_selection_summary)
 
-        sel_layout.addStretch()
+        sel_divider = QtWidgets.QFrame(self.selection_bar)
+        sel_divider.setObjectName("headerDivider")
+        sel_divider.setFixedSize(1, 18)
+        sel_layout.addWidget(sel_divider)
 
         self.btn_sel_play = QtWidgets.QPushButton("Slideshow", self.selection_bar)
-        self.btn_sel_play.setObjectName("primaryButton")
-        self.btn_sel_play.setIcon(get_icon("play", color="#FFFFFF", size=14))
-        self.btn_sel_play.setFixedHeight(32)
+        self.btn_sel_play.setObjectName("selectionPrimaryBtn")
+        self.btn_sel_play.setIcon(get_icon("play", color="#FFFFFF", size=13))
+        self.btn_sel_play.setFixedHeight(28)
         self.btn_sel_play.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_sel_play.setToolTip("Reproduzir seleção em slideshow (imagens, GIFs e vídeos)")
         self.btn_sel_play.clicked.connect(lambda: self._play_current_selection())
         sel_layout.addWidget(self.btn_sel_play)
 
         self.btn_sel_shuffle = QtWidgets.QPushButton("Aleatório", self.selection_bar)
-        self.btn_sel_shuffle.setIcon(get_icon("shuffle", size=14))
-        self.btn_sel_shuffle.setFixedHeight(32)
+        self.btn_sel_shuffle.setObjectName("selectionGhostBtn")
+        self.btn_sel_shuffle.setIcon(get_icon("shuffle", size=13))
+        self.btn_sel_shuffle.setFixedHeight(28)
         self.btn_sel_shuffle.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_sel_shuffle.setToolTip("Reproduzir seleção em modo aleatório")
         self.btn_sel_shuffle.clicked.connect(lambda: self._play_current_selection(order_override="random"))
         sel_layout.addWidget(self.btn_sel_shuffle)
 
         self.btn_sel_options = QtWidgets.QPushButton("Opções", self.selection_bar)
-        self.btn_sel_options.setIcon(get_icon("settings", size=14))
-        self.btn_sel_options.setFixedHeight(32)
+        self.btn_sel_options.setObjectName("selectionGhostBtn")
+        self.btn_sel_options.setIcon(get_icon("settings", size=13))
+        self.btn_sel_options.setFixedHeight(28)
         self.btn_sel_options.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_sel_options.setToolTip("Escolher ordem e tempo por imagem")
         self.btn_sel_options.clicked.connect(self._show_selection_options_menu)
         sel_layout.addWidget(self.btn_sel_options)
 
-        self.btn_sel_basket_add = QtWidgets.QPushButton("+ Juntar", self.selection_bar)
-        self.btn_sel_basket_add.setIcon(get_icon("plus", size=14))
-        self.btn_sel_basket_add.setFixedHeight(32)
+        self.btn_sel_basket_add = QtWidgets.QPushButton("Juntar", self.selection_bar)
+        self.btn_sel_basket_add.setObjectName("selectionGhostBtn")
+        self.btn_sel_basket_add.setIcon(get_icon("plus", size=13))
+        self.btn_sel_basket_add.setFixedHeight(28)
         self.btn_sel_basket_add.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_sel_basket_add.setToolTip("Juntar seleção na fila temporária para combinar com outras pastas")
         self.btn_sel_basket_add.clicked.connect(self.add_current_selection_to_basket)
         sel_layout.addWidget(self.btn_sel_basket_add)
 
         self.btn_sel_basket_play = QtWidgets.QPushButton("Tocar Fila (0)", self.selection_bar)
-        self.btn_sel_basket_play.setIcon(get_icon("layers", size=14))
-        self.btn_sel_basket_play.setFixedHeight(32)
+        self.btn_sel_basket_play.setObjectName("selectionGhostBtn")
+        self.btn_sel_basket_play.setIcon(get_icon("layers", size=13))
+        self.btn_sel_basket_play.setFixedHeight(28)
         self.btn_sel_basket_play.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_sel_basket_play.setToolTip("Reproduzir todos os itens reunidos na fila temporária")
         self.btn_sel_basket_play.setVisible(False)
@@ -1890,15 +1964,13 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         sel_layout.addWidget(self.btn_sel_basket_play)
 
         self.btn_sel_clear = QtWidgets.QPushButton(self.selection_bar)
-        self.btn_sel_clear.setObjectName("iconButton")
-        self.btn_sel_clear.setIcon(get_icon("close", size=14))
-        self.btn_sel_clear.setFixedSize(30, 30)
+        self.btn_sel_clear.setObjectName("selectionCloseBtn")
+        self.btn_sel_clear.setIcon(get_icon("close", size=13))
+        self.btn_sel_clear.setFixedSize(26, 26)
         self.btn_sel_clear.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.btn_sel_clear.setToolTip("Limpar seleção")
         self.btn_sel_clear.clicked.connect(self._on_selection_bar_clear_clicked)
         sel_layout.addWidget(self.btn_sel_clear)
-
-        root_layout.addWidget(self.selection_bar)
 
     def set_view_mode(self, mode: str) -> None:
         self.view_mode = mode
@@ -2117,12 +2189,12 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         for scard in self.subfolder_cards.values():
             scard.refresh_theme()
         if hasattr(self, "btn_sel_play"):
-            self.btn_sel_play.setIcon(get_icon("play", color="#FFFFFF", size=14))
-            self.btn_sel_shuffle.setIcon(get_icon("shuffle", size=14))
-            self.btn_sel_options.setIcon(get_icon("settings", size=14))
-            self.btn_sel_basket_add.setIcon(get_icon("plus", size=14))
-            self.btn_sel_basket_play.setIcon(get_icon("layers", size=14))
-            self.btn_sel_clear.setIcon(get_icon("close", size=14))
+            self.btn_sel_play.setIcon(get_icon("play", color="#FFFFFF", size=13))
+            self.btn_sel_shuffle.setIcon(get_icon("shuffle", size=13))
+            self.btn_sel_options.setIcon(get_icon("settings", size=13))
+            self.btn_sel_basket_add.setIcon(get_icon("plus", size=13))
+            self.btn_sel_basket_play.setIcon(get_icon("layers", size=13))
+            self.btn_sel_clear.setIcon(get_icon("close", size=13))
         self.grid_container.update()
 
     def _init_library_grid_container(self) -> None:
@@ -2214,16 +2286,47 @@ class FolderExplorerWidget(QtWidgets.QWidget):
             return bool(self.selected_folder_paths)
         return bool(self.selected_archive_keys or self.selected_subfolders)
 
+    def _position_selection_bar(self, animate: bool = False) -> None:
+        if not hasattr(self, "selection_bar"):
+            return
+        self.selection_bar.adjustSize()
+        avail_w = max(240, self.width() - 28)
+        w = min(max(self.selection_bar.sizeHint().width(), 220), avail_w)
+        h = 40
+        x = max(14, (self.width() - w) // 2)
+        y = max(8, self.height() - h - 14)
+
+        if self._sel_bar_anim is not None:
+            try:
+                self._sel_bar_anim.stop()
+                self._sel_bar_anim.deleteLater()
+            except RuntimeError:
+                pass
+            self._sel_bar_anim = None
+
+        self.selection_bar.setGeometry(x, y, w, h)
+        self.selection_bar.raise_()
+
+        if animate and self.width() > 0 and self.height() > 0:
+            anim = QtCore.QPropertyAnimation(self.selection_bar, b"pos", self)
+            anim.setDuration(140)
+            anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+            anim.setStartValue(QtCore.QPoint(x, y + 8))
+            anim.setEndValue(QtCore.QPoint(x, y))
+            self._sel_bar_anim = anim
+            anim.start()
+
     def _update_selection_action_bar(self) -> None:
         if not hasattr(self, "selection_bar"):
             return
+        was_visible = self.selection_bar.isVisible()
         folder_cnt = len(self.selected_folder_paths) if self.current_folder is None else 0
         sub_cnt = len(self.selected_subfolders) if self.current_folder is not None else 0
         file_cnt = len(self.selected_archive_keys) if self.current_folder is not None else 0
         basket_cnt = len(self._slideshow_basket)
 
         has_sel = (folder_cnt + sub_cnt + file_cnt) > 0
-        self.selection_bar.setVisible(has_sel or basket_cnt > 0)
+        should_show = has_sel or basket_cnt > 0
 
         parts: list[str] = []
         if folder_cnt > 0:
@@ -2241,6 +2344,9 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self.btn_sel_basket_play.setText(f"Tocar Fila ({basket_cnt})")
         self.btn_sel_play.setText("Slideshow" if has_sel else f"Reproduzir ({basket_cnt})")
         self.btn_sel_clear.setToolTip("Limpar seleção" if has_sel else "Limpar fila temporária")
+        self.selection_bar.setVisible(should_show)
+        if should_show:
+            self._position_selection_bar(animate=not was_visible)
 
     def _collect_current_selection_items(self, order: str | None = None) -> list[dict]:
         eff_order = order or self._slideshow_order
@@ -2420,6 +2526,8 @@ class FolderExplorerWidget(QtWidgets.QWidget):
         self._resize_timer.start()
         if self.current_folder is not None and self.displayed_items:
             self._visible_thumb_timer.start()
+        if hasattr(self, "selection_bar") and self.selection_bar.isVisible():
+            self._position_selection_bar(animate=False)
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         self._thumb_cancel_event.set()

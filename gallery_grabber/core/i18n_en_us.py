@@ -169,6 +169,7 @@ PT_TO_EN: dict[str, str] = {
     "Reproduzir seleção em modo aleatório": "Play selection in shuffle mode",
     "Escolher ordem e tempo por imagem": "Choose playback order and interval",
     "+ Juntar": "+ Queue Slideshow",
+    "Juntar": "Queue",
     "Juntar seleção na fila temporária para combinar com outras pastas": "Add selection to temporary slideshow queue across folders",
     "Tocar Fila (0)": "Play Queue (0)",
     "Reproduzir todos os itens reunidos na fila temporária": "Play all items collected in the temporary queue",

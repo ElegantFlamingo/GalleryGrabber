@@ -332,9 +332,18 @@ QFrame#controlsBar {{
 }}
 
 QFrame#selectionActionBar {{
-    background-color: {p['bg_surface']};
+    background-color: {p['bg_card']};
     border: 1px solid {p['border_strong']};
-    border-radius: 12px;
+    border-radius: 20px;
+}}
+
+QLabel#selectionSummaryPill {{
+    background-color: {p['accent_soft_bg']};
+    color: {p['accent_text']};
+    border-radius: 10px;
+    padding: 3px 9px;
+    font-size: 12px;
+    font-weight: 600;
 }}
 
 QFrame#navRail {{
@@ -609,6 +618,65 @@ QPushButton#folderCardSettingsBtn:hover {{
 
 QPushButton#folderCardSettingsBtn:pressed {{
     background-color: {p['accent_pressed']};
+}}
+
+/* Floating Selection Pill Island Buttons */
+QPushButton#selectionPrimaryBtn {{
+    background-color: {p['accent']};
+    color: #FFFFFF;
+    border: 1px solid {p['accent_border']};
+    border-radius: 14px;
+    padding: 0px 12px;
+    min-height: 0px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+QPushButton#selectionPrimaryBtn:hover {{
+    background-color: {p['accent_hover']};
+}}
+
+QPushButton#selectionPrimaryBtn:pressed {{
+    background-color: {p['accent_pressed']};
+}}
+
+QPushButton#selectionGhostBtn {{
+    background-color: transparent;
+    color: {p['text_primary']};
+    border: 1px solid transparent;
+    border-radius: 14px;
+    padding: 0px 10px;
+    min-height: 0px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+QPushButton#selectionGhostBtn:hover {{
+    background-color: {p['bg_button_hover']};
+    border-color: {p['border_subtle']};
+}}
+
+QPushButton#selectionGhostBtn:pressed {{
+    background-color: {p['bg_button_pressed']};
+}}
+
+QPushButton#selectionCloseBtn {{
+    background-color: transparent;
+    color: {p['text_secondary']};
+    border: 1px solid transparent;
+    border-radius: 13px;
+    padding: 0px;
+    min-width: 0px;
+    min-height: 0px;
+}}
+
+QPushButton#selectionCloseBtn:hover {{
+    background-color: {p['bg_button_hover']};
+    color: {p['text_heading']};
+}}
+
+QPushButton#selectionCloseBtn:pressed {{
+    background-color: {p['bg_button_pressed']};
 }}
 
 /* Integrated Window Controls & Inspector Dock */
