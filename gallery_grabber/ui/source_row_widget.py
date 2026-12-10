@@ -268,11 +268,13 @@ class SourceRowWidget(QtWidgets.QFrame):
         super().resizeEvent(event)
         self._update_elided_url()
 
-    def play_move_feedback(self, direction: int = 0) -> None:
+    def play_move_feedback(
+        self, direction: int = 0, start_offset_y: int | None = None
+    ) -> None:
         """Applies a temporary accent highlight + optional slide animation after reordering."""
         accent = get_accent_color()
         self.setStyleSheet(
-            f"QFrame#siteAuthRow {{ border: 1.5px solid {accent}; "
+            f"QFrame#siteAuthRow {{ border: 2px solid {accent}; "
             "background-color: rgba(10, 132, 255, 0.14); border-radius: 10px; }}"
         )
 
@@ -284,14 +286,23 @@ class SourceRowWidget(QtWidgets.QFrame):
 
         QtCore.QTimer.singleShot(450, _clear_highlight)
 
-        if direction != 0:
+        offset_y: int | None = None
+        duration_ms = 180
+        if start_offset_y is not None:
+            if start_offset_y != 0:
+                offset_y = int(start_offset_y)
+                duration_ms = 130
+        elif direction != 0:
+            offset_y = 20 if direction < 0 else -20
+            duration_ms = 180
+
+        if offset_y is not None and offset_y != 0:
             def _start_slide() -> None:
                 try:
                     end_pos = self.pos()
-                    offset_y = 20 if direction < 0 else -20
                     start_pos = QtCore.QPoint(end_pos.x(), end_pos.y() + offset_y)
                     anim = QtCore.QPropertyAnimation(self, b"pos", self)
-                    anim.setDuration(180)
+                    anim.setDuration(duration_ms)
                     anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
                     anim.setStartValue(start_pos)
                     anim.setEndValue(end_pos)
@@ -304,19 +315,35 @@ class SourceRowWidget(QtWidgets.QFrame):
 
 
 class SourceListWidget(QtWidgets.QListWidget):
-    """Drag-and-drop reorderable list with a single centered drop-slot guide."""
+    """Fluid in-list drag-and-drop reorderable list with live card shifting."""
 
     order_changed = QtCore.Signal(list, str)  # ordered_urls, moved_url
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._drop_insert_row: int = -1
+        self.last_drop_settle_offset_y: int = 0
+        self._press_row: int = -1
+        self._press_pos: QtCore.QPoint = QtCore.QPoint()
+        self._drag_active: bool = False
         self._drag_src_row: int = -1
-        self.setDragEnabled(True)
-        self.setAcceptDrops(True)
+        self._drag_target_row: int = -1
+        self._grab_offset_y: int = 0
+        self._card_x: int = 0
+        self._card_w: int = 0
+        self._card_h: int = 64
+        self._card_pitch: int = 70
+        self._base_content_ys: list[int] = []
+        self._last_drag_pos: QtCore.QPoint = QtCore.QPoint()
+        self._drag_overlay: QtWidgets.QFrame | None = None
+        self._shift_anims: dict[int, QtCore.QPropertyAnimation] = {}
+        self._autoscroll_timer = QtCore.QTimer(self)
+        self._autoscroll_timer.setInterval(16)
+        self._autoscroll_timer.timeout.connect(self._on_autoscroll_tick)
+
+        self.setDragEnabled(False)
+        self.setAcceptDrops(False)
         self.setDropIndicatorShown(False)
-        self.setDragDropMode(QtWidgets.QAbstractItemView.DragDropMode.InternalMove)
-        self.setDefaultDropAction(QtCore.Qt.DropAction.MoveAction)
+        self.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSpacing(6)
@@ -326,47 +353,6 @@ class SourceListWidget(QtWidgets.QListWidget):
             "QListWidget::item:selected { background: transparent; border: none; }"
         )
 
-    def startDrag(self, supportedActions: QtCore.Qt.DropAction) -> None:
-        item = self.currentItem()
-        if item is None:
-            selected = self.selectedItems()
-            item = selected[0] if selected else None
-        if item is None:
-            return
-
-        src_row = self.row(item)
-        if src_row < 0:
-            return
-        self._drag_src_row = src_row
-
-        mime = QtCore.QMimeData()
-        mime.setData(
-            "application/x-gallerygrabber-source-row",
-            str(src_row).encode("utf-8"),
-        )
-        drag = QtGui.QDrag(self)
-        drag.setMimeData(mime)
-
-        row_widget = self.itemWidget(item)
-        if row_widget is not None and row_widget.width() > 0 and row_widget.height() > 0:
-            src_pix = row_widget.grab()
-            translucent = QtGui.QPixmap(src_pix.size())
-            translucent.fill(QtCore.Qt.GlobalColor.transparent)
-            p = QtGui.QPainter(translucent)
-            p.setOpacity(0.82)
-            p.drawPixmap(0, 0, src_pix)
-            p.end()
-            drag.setPixmap(translucent)
-            drag.setHotSpot(QtCore.QPoint(24, row_widget.height() // 2))
-
-        try:
-            drag.exec(QtCore.Qt.DropAction.MoveAction)
-        finally:
-            self._drag_src_row = -1
-            if self._drop_insert_row != -1:
-                self._drop_insert_row = -1
-                self.viewport().update()
-
     def _compute_drop_row(self, y: int) -> int:
         """Returns the single insertion slot [0..count] by comparing y to each card's midpoint."""
         for i in range(self.count()):
@@ -375,120 +361,281 @@ class SourceListWidget(QtWidgets.QListWidget):
                 return i
         return self.count()
 
-    def dragEnterEvent(self, event: QtGui.QDragEnterEvent) -> None:
-        if event.source() is not self:
-            event.ignore()
-            return
-        event.setDropAction(QtCore.Qt.DropAction.MoveAction)
-        event.accept()
-
-    def dragMoveEvent(self, event: QtGui.QDragMoveEvent) -> None:
-        if event.source() is not self:
-            event.ignore()
-            return
-
-        event.setDropAction(QtCore.Qt.DropAction.MoveAction)
-        event.accept()
-
-        y = int(event.position().y())
+    def _compute_target_index(self, card_center_y: int) -> int:
+        """Maps the dragged card's viewport vertical center to its closest target row index."""
+        count = self.count()
+        if count <= 1 or not self._base_content_ys:
+            return 0
         vbar = self.verticalScrollBar()
-        if vbar is not None and vbar.maximum() > vbar.minimum():
-            if y < 24:
-                vbar.setValue(vbar.value() - 12)
-            elif y > self.viewport().height() - 24:
-                vbar.setValue(vbar.value() + 12)
+        vscroll = vbar.value() if vbar is not None else 0
+        content_center_y = card_center_y + vscroll
+        first_center = self._base_content_ys[0] + self._card_h / 2.0
+        idx = int(round((content_center_y - first_center) / max(1, self._card_pitch)))
+        return max(0, min(count - 1, idx))
 
-        curr = self.currentItem()
-        src_row = (
-            self._drag_src_row
-            if self._drag_src_row >= 0
-            else (self.row(curr) if curr is not None else -1)
-        )
-        slot = self._compute_drop_row(y)
-        if src_row >= 0 and slot in (src_row, src_row + 1):
-            slot = -1
-        if slot != self._drop_insert_row:
-            self._drop_insert_row = slot
-            self.viewport().update()
+    def _shifted_row_y(self, row: int, target_row: int) -> int:
+        vbar = self.verticalScrollBar()
+        vscroll = vbar.value() if vbar is not None else 0
+        visual_slot = row
+        if self._drag_src_row < row <= target_row:
+            visual_slot = row - 1
+        elif target_row <= row < self._drag_src_row:
+            visual_slot = row + 1
+        if 0 <= visual_slot < len(self._base_content_ys):
+            return self._base_content_ys[visual_slot] - vscroll
+        return row * self._card_pitch - vscroll
 
-    def dragLeaveEvent(self, event: QtGui.QDragLeaveEvent) -> None:
-        if self._drop_insert_row != -1:
-            self._drop_insert_row = -1
-            self.viewport().update()
-        event.accept()
+    def _animate_other_cards(self, animate: bool = True) -> None:
+        for i in range(self.count()):
+            if i == self._drag_src_row:
+                continue
+            item = self.item(i)
+            w = self.itemWidget(item) if item is not None else None
+            if w is None:
+                continue
+            target_pos = QtCore.QPoint(w.x(), self._shifted_row_y(i, self._drag_target_row))
+            prev_anim = self._shift_anims.pop(i, None)
+            if prev_anim is not None:
+                prev_anim.stop()
+            if animate and w.pos() != target_pos:
+                anim = QtCore.QPropertyAnimation(w, b"pos", self)
+                anim.setDuration(130)
+                anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+                anim.setStartValue(w.pos())
+                anim.setEndValue(target_pos)
+                self._shift_anims[i] = anim
+                anim.start(QtCore.QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+            else:
+                w.move(target_pos)
 
-    def dropEvent(self, event: QtGui.QDropEvent) -> None:
-        if event.source() is not self:
-            event.ignore()
+    def _begin_fluid_drag(
+        self, src_row: int, press_pos: QtCore.QPoint, cur_pos: QtCore.QPoint
+    ) -> None:
+        if not (0 <= src_row < self.count()) or self.count() < 2:
             return
+        vbar = self.verticalScrollBar()
+        vscroll = vbar.value() if vbar is not None else 0
+        self._base_content_ys = [
+            self.visualItemRect(self.item(i)).top() + vscroll for i in range(self.count())
+        ]
+        src_item = self.item(src_row)
+        src_rect = self.visualItemRect(src_item)
+        src_widget = self.itemWidget(src_item)
+
+        self._grab_offset_y = press_pos.y() - src_rect.top()
+        self._card_x = src_rect.left()
+        self._card_w = src_rect.width()
+        self._card_h = max(1, src_rect.height())
+        self._card_pitch = (
+            self._base_content_ys[1] - self._base_content_ys[0]
+            if len(self._base_content_ys) >= 2
+            else self._card_h + self.spacing()
+        )
+
+        overlay = QtWidgets.QFrame(self.viewport())
+        overlay.setObjectName("sourceDragOverlay")
+        overlay.setFixedSize(src_rect.size())
+        overlay.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        ov_layout = QtWidgets.QVBoxLayout(overlay)
+        ov_layout.setContentsMargins(0, 0, 0, 0)
+        ov_layout.setSpacing(0)
+
+        ov_lbl = QtWidgets.QLabel(overlay)
+        ov_lbl.setFixedSize(src_rect.size())
+        ov_lbl.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        if src_widget is not None and src_widget.width() > 0 and src_widget.height() > 0:
+            ov_lbl.setPixmap(src_widget.grab())
+        accent = get_accent_color()
+        ov_lbl.setStyleSheet(
+            f"QLabel {{ border: 2px solid {accent}; border-radius: 10px; background: transparent; }}"
+        )
+        ov_layout.addWidget(ov_lbl)
+
+        shadow = QtWidgets.QGraphicsDropShadowEffect(overlay)
+        shadow.setBlurRadius(18)
+        shadow.setOffset(0, 6)
+        shadow.setColor(QtGui.QColor(0, 0, 0, 140))
+        overlay.setGraphicsEffect(shadow)
+
+        overlay_y = max(
+            -self._card_h // 3,
+            min(
+                self.viewport().height() - (self._card_h * 2) // 3,
+                cur_pos.y() - self._grab_offset_y,
+            ),
+        )
+        overlay.move(self._card_x, overlay_y)
+        overlay.show()
+        overlay.raise_()
+
+        if src_widget is not None:
+            src_widget.hide()
+
+        self._drag_overlay = overlay
+        self._drag_active = True
+        self._drag_src_row = src_row
+        self._drag_target_row = src_row
+        self._last_drag_pos = cur_pos
+        self.viewport().setCursor(QtCore.Qt.CursorShape.ClosedHandCursor)
+        self._autoscroll_timer.start()
+        self._update_fluid_drag(cur_pos)
+
+    def _update_fluid_drag(self, cur_pos: QtCore.QPoint) -> None:
+        if not self._drag_active or self._drag_overlay is None:
+            return
+        self._last_drag_pos = cur_pos
+        overlay_y = max(
+            -self._card_h // 3,
+            min(
+                self.viewport().height() - (self._card_h * 2) // 3,
+                cur_pos.y() - self._grab_offset_y,
+            ),
+        )
+        self._drag_overlay.move(self._card_x, overlay_y)
+        new_target = self._compute_target_index(overlay_y + self._card_h // 2)
+        if new_target != self._drag_target_row:
+            self._drag_target_row = new_target
+            self._animate_other_cards(animate=True)
+            self.viewport().update()
+
+    def _on_autoscroll_tick(self) -> None:
+        if not self._drag_active:
+            self._autoscroll_timer.stop()
+            return
+        vbar = self.verticalScrollBar()
+        if vbar is None or vbar.maximum() <= vbar.minimum():
+            return
+        y = self._last_drag_pos.y()
+        step = 0
+        if y < 28:
+            step = -8
+        elif y > self.viewport().height() - 28:
+            step = 8
+        if step == 0:
+            return
+        old_val = vbar.value()
+        vbar.setValue(old_val + step)
+        if vbar.value() != old_val:
+            self._animate_other_cards(animate=False)
+            self._update_fluid_drag(self._last_drag_pos)
+            self.viewport().update()
+
+    def _finish_fluid_drag(self, commit: bool) -> None:
+        self._autoscroll_timer.stop()
+        for anim in list(self._shift_anims.values()):
+            anim.stop()
+        self._shift_anims.clear()
+        self.viewport().unsetCursor()
+
+        overlay_y = self._drag_overlay.y() if self._drag_overlay is not None else 0
+        if self._drag_overlay is not None:
+            self._drag_overlay.hide()
+            self._drag_overlay.deleteLater()
+            self._drag_overlay = None
 
         src_row = self._drag_src_row
-        if src_row < 0:
-            curr = self.currentItem()
-            if curr is None:
-                selected = self.selectedItems()
-                curr = selected[0] if selected else None
-            src_row = self.row(curr) if curr is not None else -1
+        dst_row = self._drag_target_row if commit else src_row
+        vbar = self.verticalScrollBar()
+        vscroll = vbar.value() if vbar is not None else 0
+        settle_delta = 0
+        if 0 <= dst_row < len(self._base_content_ys):
+            dest_y = self._base_content_ys[dst_row] - vscroll
+            settle_delta = max(-40, min(40, overlay_y - dest_y))
 
-        item = self.item(src_row) if 0 <= src_row < self.count() else None
-        moved_url = str(item.data(QtCore.Qt.ItemDataRole.UserRole) or "") if item is not None else ""
+        self._drag_active = False
+        self._press_row = -1
+        self._drag_src_row = -1
+        self._drag_target_row = -1
 
-        dst_slot = self._compute_drop_row(int(event.position().y()))
-        self._drop_insert_row = -1
+        if (
+            commit
+            and 0 <= src_row < self.count()
+            and 0 <= dst_row < self.count()
+            and dst_row != src_row
+        ):
+            urls = [
+                str(self.item(i).data(QtCore.Qt.ItemDataRole.UserRole) or "")
+                for i in range(self.count())
+            ]
+            urls = [u for u in urls if u]
+            if 0 <= src_row < len(urls):
+                moved_url = urls.pop(src_row)
+                urls.insert(min(dst_row, len(urls)), moved_url)
+                self.last_drop_settle_offset_y = settle_delta
+                self.viewport().update()
+                self.order_changed.emit(urls, moved_url)
+                return
+
+        if 0 <= src_row < self.count():
+            src_item = self.item(src_row)
+            src_widget = self.itemWidget(src_item) if src_item is not None else None
+            if src_widget is not None:
+                src_widget.show()
+        self.doItemsLayout()
         self.viewport().update()
 
-        if src_row < 0 or self.count() < 2 or not moved_url:
-            event.ignore()
-            return
-
-        target_idx = dst_slot if dst_slot <= src_row else dst_slot - 1
-        target_idx = max(0, min(self.count() - 1, target_idx))
-        if target_idx == src_row:
-            event.ignore()
-            return
-
-        urls = [
-            str(self.item(i).data(QtCore.Qt.ItemDataRole.UserRole) or "")
-            for i in range(self.count())
-        ]
-        urls = [u for u in urls if u]
-        if 0 <= src_row < len(urls):
-            moved = urls.pop(src_row)
-            urls.insert(min(target_idx, len(urls)), moved)
-            event.setDropAction(QtCore.Qt.DropAction.MoveAction)
-            event.accept()
-            self.order_changed.emit(urls, moved_url)
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
+        if event.button() == QtCore.Qt.MouseButton.LeftButton and self.count() >= 2:
+            pos = event.position().toPoint()
+            item = self.itemAt(pos)
+            self._press_row = self.row(item) if item is not None else -1
+            self._press_pos = pos
         else:
-            event.ignore()
+            self._press_row = -1
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QtGui.QMouseEvent) -> None:
+        if self._press_row >= 0 and (event.buttons() & QtCore.Qt.MouseButton.LeftButton):
+            pos = event.position().toPoint()
+            if not self._drag_active:
+                if (pos - self._press_pos).manhattanLength() >= QtWidgets.QApplication.startDragDistance():
+                    self._begin_fluid_drag(self._press_row, self._press_pos, pos)
+            if self._drag_active:
+                self._update_fluid_drag(pos)
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:
+        if self._drag_active:
+            self._finish_fluid_drag(commit=True)
+            event.accept()
+            return
+        self._press_row = -1
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        if self._drag_active and event.key() == QtCore.Qt.Key.Key_Escape:
+            self._finish_fluid_drag(commit=False)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def paintEvent(self, event: QtGui.QPaintEvent) -> None:
         super().paintEvent(event)
-        slot = self._drop_insert_row
-        count = self.count()
-        if slot < 0 or count == 0:
+        if not self._drag_active or not (0 <= self._drag_target_row < len(self._base_content_ys)):
             return
-
-        if slot == 0:
-            line_y = max(2, self.visualItemRect(self.item(0)).top() - 3)
-        elif slot >= count:
-            line_y = min(
-                self.viewport().height() - 3,
-                self.visualItemRect(self.item(count - 1)).bottom() + 3,
-            )
-        else:
-            prev_r = self.visualItemRect(self.item(slot - 1))
-            next_r = self.visualItemRect(self.item(slot))
-            line_y = (prev_r.bottom() + next_r.top()) // 2
+        vbar = self.verticalScrollBar()
+        vscroll = vbar.value() if vbar is not None else 0
+        slot_y = self._base_content_ys[self._drag_target_row] - vscroll
+        rect = QtCore.QRectF(
+            float(self._card_x) + 1.5,
+            float(slot_y) + 1.5,
+            max(20.0, float(self._card_w) - 3.0),
+            max(16.0, float(self._card_h) - 3.0),
+        )
 
         painter = QtGui.QPainter(self.viewport())
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
-        color = QtGui.QColor(get_accent_color())
-        painter.setPen(QtCore.Qt.PenStyle.NoPen)
-        painter.setBrush(color)
-        w = max(24, self.viewport().width() - 20)
-        painter.drawRoundedRect(QtCore.QRectF(10.0, float(line_y - 1), float(w), 2.5), 1.25, 1.25)
-        painter.drawEllipse(QtCore.QPointF(10.0, float(line_y)), 3.0, 3.0)
-        painter.drawEllipse(QtCore.QPointF(float(10 + w), float(line_y)), 3.0, 3.0)
+        accent = QtGui.QColor(get_accent_color())
+        fill_color = QtGui.QColor(accent)
+        fill_color.setAlpha(22)
+        pen_color = QtGui.QColor(accent)
+        pen_color.setAlpha(165)
+        pen = QtGui.QPen(pen_color, 1.5, QtCore.Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.setBrush(fill_color)
+        painter.drawRoundedRect(rect, 10.0, 10.0)
         painter.end()
 
 

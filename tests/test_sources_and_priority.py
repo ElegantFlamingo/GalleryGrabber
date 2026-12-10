@@ -285,7 +285,11 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
     qapp.processEvents()
 
     assert isinstance(dlg.sources_list, SourceListWidget)
-    assert dlg.sources_list.dragDropMode() == QtWidgets.QAbstractItemView.DragDropMode.InternalMove
+    assert dlg.sources_list.dragEnabled() is False
+    assert (
+        dlg.sources_list.verticalScrollMode()
+        == QtWidgets.QAbstractItemView.ScrollMode.ScrollPerPixel
+    )
     assert dlg.sources_list.showDropIndicator() is False
 
     first_row = dlg.sources_list.itemWidget(dlg.sources_list.item(0))
@@ -308,7 +312,7 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
     qapp.processEvents()
     assert [s["url"] for s in folder.sources] == [u3, u2, u1]
 
-    # Simulating drag-and-drop reorder preserves SourceRowWidgets and persists new order
+    # Simulating external signal reorder preserves SourceRowWidgets and persists new order
     dlg.sources_list.order_changed.emit([u1, u3, u2], u1)
     qapp.processEvents()
     assert [s["url"] for s in folder.sources] == [u1, u3, u2]
@@ -316,55 +320,108 @@ def test_source_drag_drop_reorder_and_move_animation(qapp, qtbot, tmp_path):
     assert isinstance(rebuilt_0, SourceRowWidget)
     assert rebuilt_0.url == u1
 
-    class _DragMoveEv(QtGui.QDragMoveEvent):
-        def __init__(self, pos: QtCore.QPoint, owner):
-            super().__init__(
-                pos,
-                QtCore.Qt.DropAction.MoveAction,
-                QtCore.QMimeData(),
-                QtCore.Qt.MouseButton.LeftButton,
-                QtCore.Qt.KeyboardModifier.NoModifier,
-            )
-            self._owner = owner
+    def _send_vp_mouse(ev_type: QtCore.QEvent.Type, pt: QtCore.QPoint, btn, buttons) -> None:
+        vp = dlg.sources_list.viewport()
+        ev = QtGui.QMouseEvent(
+            ev_type,
+            QtCore.QPointF(pt),
+            QtCore.QPointF(vp.mapToGlobal(pt)),
+            btn,
+            buttons,
+            QtCore.Qt.KeyboardModifier.NoModifier,
+        )
+        qapp.sendEvent(vp, ev)
 
-        def source(self):
-            return self._owner
-
-    class _DropEv(QtGui.QDropEvent):
-        def __init__(self, pos: QtCore.QPoint, owner):
-            super().__init__(
-                QtCore.QPointF(pos),
-                QtCore.Qt.DropAction.MoveAction,
-                QtCore.QMimeData(),
-                QtCore.Qt.MouseButton.LeftButton,
-                QtCore.Qt.KeyboardModifier.NoModifier,
-            )
-            self._owner = owner
-
-        def source(self):
-            return self._owner
-
-    # Hovering over a no-op position keeps MoveAction accepted (no red forbidden cursor)
-    dlg.sources_list.setCurrentRow(0)
+    # Fluid drag starts anchored at exact click point (no snap to left grip)
     r0_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(0))
     r2_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(2))
-    move_ev = _DragMoveEv(r0_now.center(), dlg.sources_list)
-    dlg.sources_list.dragMoveEvent(move_ev)
-    assert move_ev.isAccepted() is True
-    assert dlg.sources_list._drop_insert_row == -1
+    press_pt = QtCore.QPoint(r0_now.center().x() + 40, r0_now.center().y())
+    drag_delta = max(12, QtWidgets.QApplication.startDragDistance() + 4)
 
-    # Dropping in a no-op area keeps all 3 cards intact (never vanishes)
-    drop_noop = _DropEv(r0_now.center(), dlg.sources_list)
-    dlg.sources_list.dropEvent(drop_noop)
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseButtonPress,
+        press_pt,
+        QtCore.Qt.MouseButton.LeftButton,
+        QtCore.Qt.MouseButton.LeftButton,
+    )
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseMove,
+        QtCore.QPoint(press_pt.x(), press_pt.y() + drag_delta),
+        QtCore.Qt.MouseButton.NoButton,
+        QtCore.Qt.MouseButton.LeftButton,
+    )
+    assert dlg.sources_list._drag_active is True
+    assert dlg.sources_list._drag_overlay is not None
+    assert dlg.sources_list._grab_offset_y == press_pt.y() - r0_now.top()
+    assert dlg.sources_list._drag_overlay.x() == r0_now.left()
+
+    # Dropping back on the original slot (no-op) keeps all 3 cards intact & visible
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseButtonRelease,
+        press_pt,
+        QtCore.Qt.MouseButton.LeftButton,
+        QtCore.Qt.MouseButton.NoButton,
+    )
     qapp.processEvents()
+    assert dlg.sources_list._drag_active is False
     assert dlg.sources_list.count() == 3
     assert [s["url"] for s in folder.sources] == [u1, u3, u2]
+    assert dlg.sources_list.itemWidget(dlg.sources_list.item(0)).isHidden() is False
 
-    # Dropping at a valid slot moves item 0 to the end and preserves count == 3
-    dlg.sources_list.setCurrentRow(0)
-    drop_end = _DropEv(QtCore.QPoint(r2_now.center().x(), r2_now.bottom() + 2), dlg.sources_list)
-    dlg.sources_list.dropEvent(drop_end)
+    # Dragging card 0 down past card 2's center moves it to the end cleanly
+    r0_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(0))
+    r2_now = dlg.sources_list.visualItemRect(dlg.sources_list.item(2))
+    press_pt2 = QtCore.QPoint(r0_now.center().x() + 20, r0_now.center().y())
+    target_pt = QtCore.QPoint(r2_now.center().x(), r2_now.center().y() + 8)
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseButtonPress,
+        press_pt2,
+        QtCore.Qt.MouseButton.LeftButton,
+        QtCore.Qt.MouseButton.LeftButton,
+    )
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseMove,
+        target_pt,
+        QtCore.Qt.MouseButton.NoButton,
+        QtCore.Qt.MouseButton.LeftButton,
+    )
+    assert dlg.sources_list._drag_target_row == 2
+    _send_vp_mouse(
+        QtCore.QEvent.Type.MouseButtonRelease,
+        target_pt,
+        QtCore.Qt.MouseButton.LeftButton,
+        QtCore.Qt.MouseButton.NoButton,
+    )
     qapp.processEvents()
     assert dlg.sources_list.count() == 3
     assert [s["url"] for s in folder.sources] == [u3, u2, u1]
+    dlg.close()
+
+
+def test_source_pause_preserves_scroll_position(qapp, qtbot, tmp_path):
+    lib = tmp_path / "ScrollSourcesLib"
+    lib.mkdir()
+    urls = [f"https://kemono.cr/discord/server/100/{i}" for i in range(10)]
+    folder = create_gallery_folder(lib, "ScrollKemono", urls)
+
+    dlg = FolderSettingsDialog(folder)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qapp.processEvents()
+
+    vbar = dlg.sources_list.verticalScrollBar()
+    assert vbar.maximum() > 0
+    vbar.setValue(min(180, vbar.maximum()))
+    qapp.processEvents()
+    before_scroll = vbar.value()
+    assert before_scroll > 0
+
+    card6 = dlg.sources_list.itemWidget(dlg.sources_list.item(6))
+    assert isinstance(card6, SourceRowWidget)
+    card6.btn_toggle.click()
+    qapp.processEvents()
+    qtbot.wait(30)
+
+    assert folder.sources[6]["enabled"] is False
+    assert dlg.sources_list.verticalScrollBar().value() == before_scroll
     dlg.close()

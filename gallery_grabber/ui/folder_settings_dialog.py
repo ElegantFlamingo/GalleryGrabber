@@ -351,8 +351,16 @@ class FolderSettingsDialog(QtWidgets.QDialog):
         self.accept()
         signal.emit(self.folder)
 
-    def _load_folder_state(self, highlight_url: str = "", move_direction: int = 0) -> None:
+    def _load_folder_state(
+        self,
+        highlight_url: str = "",
+        move_direction: int = 0,
+        settle_offset_y: int | None = None,
+    ) -> None:
         self._block_sync = True
+        vbar = self.sources_list.verticalScrollBar()
+        saved_scroll = vbar.value() if vbar is not None else 0
+        highlight_target: tuple[QtWidgets.QListWidgetItem, SourceRowWidget] | None = None
         try:
             stats = self.folder.get_stats()
             self.lbl_stats.setText(f"{_format_file_count(stats['total_files'])} · {format_bytes(stats['total_size'])}")
@@ -406,43 +414,66 @@ class FolderSettingsDialog(QtWidgets.QDialog):
                     organize_by_category=self.folder.twitter_organize_by_category,
                 )
 
-            self.sources_list.clear()
-            favicons_dir = getattr(self.config, "favicons_dir", None) if self.config is not None else None
-            total_sources = len(self.folder.sources)
-            highlight_target: tuple[QtWidgets.QListWidgetItem, SourceRowWidget] | None = None
-            for idx, s in enumerate(self.folder.sources):
-                url = s.get("url", "")
-                item = QtWidgets.QListWidgetItem(self.sources_list)
-                item.setFlags(
-                    (item.flags() | QtCore.Qt.ItemFlag.ItemIsDragEnabled)
-                    & ~QtCore.Qt.ItemFlag.ItemIsDropEnabled
-                )
-                item.setData(QtCore.Qt.ItemDataRole.UserRole, url)
-                item.setToolTip(url)
-                row_w = SourceRowWidget(
-                    s,
-                    index=idx,
-                    total=total_sources,
-                    favicons_dir=favicons_dir,
-                    parent=self.sources_list,
-                )
-                row_w.move_up_requested.connect(lambda u: self._on_move_url(u, -1))
-                row_w.move_down_requested.connect(lambda u: self._on_move_url(u, 1))
-                row_w.toggle_enabled_requested.connect(self._on_toggle_url_enabled)
-                row_w.download_single_requested.connect(self._on_download_single_url)
-                row_w.edit_requested.connect(lambda u: self._on_edit_url(u))
-                row_w.remove_requested.connect(lambda u: self._on_remove_url(u))
-                item.setSizeHint(QtCore.QSize(0, row_w.sizeHint().height()))
-                self.sources_list.setItemWidget(item, row_w)
-                if highlight_url and url == highlight_url:
-                    highlight_target = (item, row_w)
+            self.sources_list.setUpdatesEnabled(False)
+            try:
+                self.sources_list.clear()
+                favicons_dir = getattr(self.config, "favicons_dir", None) if self.config is not None else None
+                total_sources = len(self.folder.sources)
+                for idx, s in enumerate(self.folder.sources):
+                    url = s.get("url", "")
+                    item = QtWidgets.QListWidgetItem(self.sources_list)
+                    item.setFlags(
+                        (item.flags() | QtCore.Qt.ItemFlag.ItemIsDragEnabled)
+                        & ~QtCore.Qt.ItemFlag.ItemIsDropEnabled
+                    )
+                    item.setData(QtCore.Qt.ItemDataRole.UserRole, url)
+                    item.setToolTip(url)
+                    row_w = SourceRowWidget(
+                        s,
+                        index=idx,
+                        total=total_sources,
+                        favicons_dir=favicons_dir,
+                        parent=self.sources_list,
+                    )
+                    row_w.move_up_requested.connect(lambda u: self._on_move_url(u, -1))
+                    row_w.move_down_requested.connect(lambda u: self._on_move_url(u, 1))
+                    row_w.toggle_enabled_requested.connect(self._on_toggle_url_enabled)
+                    row_w.download_single_requested.connect(self._on_download_single_url)
+                    row_w.edit_requested.connect(lambda u: self._on_edit_url(u))
+                    row_w.remove_requested.connect(lambda u: self._on_remove_url(u))
+                    item.setSizeHint(QtCore.QSize(0, row_w.sizeHint().height()))
+                    self.sources_list.setItemWidget(item, row_w)
+                    if highlight_url and url == highlight_url:
+                        highlight_target = (item, row_w)
+            finally:
+                self.sources_list.setUpdatesEnabled(True)
         finally:
             self._block_sync = False
-        self.adjustSize()
+        if not self.isVisible():
+            self.adjustSize()
+        self.sources_list.doItemsLayout()
+        if vbar is not None:
+            vbar.setValue(max(vbar.minimum(), min(saved_scroll, vbar.maximum())))
         if highlight_target is not None:
             hl_item, hl_row = highlight_target
-            self.sources_list.scrollToItem(hl_item)
-            hl_row.play_move_feedback(direction=move_direction)
+            self.sources_list.scrollToItem(
+                hl_item, QtWidgets.QAbstractItemView.ScrollHint.EnsureVisible
+            )
+            hl_row.play_move_feedback(
+                direction=move_direction, start_offset_y=settle_offset_y
+            )
+        if vbar is not None and saved_scroll > 0:
+            final_scroll = vbar.value()
+
+            def _restore_scroll() -> None:
+                try:
+                    bar = self.sources_list.verticalScrollBar()
+                    if bar is not None:
+                        bar.setValue(max(bar.minimum(), min(final_scroll, bar.maximum())))
+                except RuntimeError:
+                    pass
+
+            QtCore.QTimer.singleShot(0, _restore_scroll)
 
     def _on_sync_toggled(self, checked: bool) -> None:
         self.cooldown_container.setVisible(checked)
@@ -602,7 +633,14 @@ class FolderSettingsDialog(QtWidgets.QDialog):
 
     def _on_sources_reordered(self, ordered_urls: list[str], moved_url: str) -> None:
         changed = self.folder.reorder_sources(ordered_urls)
-        self._load_folder_state(highlight_url=moved_url, move_direction=0)
+        settle_dy = int(getattr(self.sources_list, "last_drop_settle_offset_y", 0) or 0)
+        if hasattr(self.sources_list, "last_drop_settle_offset_y"):
+            self.sources_list.last_drop_settle_offset_y = 0
+        self._load_folder_state(
+            highlight_url=moved_url,
+            move_direction=0,
+            settle_offset_y=settle_dy,
+        )
         if changed:
             self.folder_updated.emit(self.folder)
 
