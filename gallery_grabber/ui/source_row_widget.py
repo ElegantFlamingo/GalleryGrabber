@@ -274,7 +274,7 @@ class SourceRowWidget(QtWidgets.QFrame):
         accent = get_accent_color()
         self.setStyleSheet(
             f"QFrame#siteAuthRow {{ border: 2px solid {accent}; "
-            "background-color: rgba(10, 132, 255, 0.14); border-radius: 14px; }}"
+            "background-color: rgba(10, 132, 255, 0.14); border-radius: 14px; }"
         )
 
         def _clear_highlight() -> None:
