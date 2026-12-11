@@ -1462,6 +1462,29 @@ OAUTH_API_PROVIDERS: tuple[dict, ...] = (
         ),
     },
     {
+        "id": "rule34",
+        "name": "Rule34",
+        "domain": "rule34.xxx",
+        "auth_kind": "API Key",
+        "description": "User ID e API Key do Rule34 exigidos por api.rule34.xxx para baixar posts pela API.",
+        "fields": (
+            {
+                "key": "user-id",
+                "label": "User ID:",
+                "placeholder": "ID numérico da conta Rule34",
+                "secret": False,
+                "required": True,
+            },
+            {
+                "key": "api-key",
+                "label": "API Key:",
+                "placeholder": "API Key em My Account → Options",
+                "secret": True,
+                "required": True,
+            },
+        ),
+    },
+    {
         "id": "wallhaven",
         "name": "Wallhaven",
         "domain": "wallhaven.cc",
@@ -1703,7 +1726,12 @@ def test_oauth_provider(
                 return False, "Usuário ou API Key do Danbooru inválidos."
             return False, f"Erro HTTP {code} ao validar Danbooru."
 
-        if clean_id == "gelbooru":
+        if clean_id in ("gelbooru", "rule34"):
+            base_url, label = (
+                ("https://gelbooru.com/index.php", "Gelbooru")
+                if clean_id == "gelbooru"
+                else ("https://api.rule34.xxx/index.php", "Rule34")
+            )
             q = urllib.parse.urlencode(
                 {
                     "page": "dapi",
@@ -1716,22 +1744,23 @@ def test_oauth_provider(
                 }
             )
             code, data, raw = _safe_json_http_request(
-                f"https://gelbooru.com/index.php?{q}",
+                f"{base_url}?{q}",
                 method="GET",
                 headers={"User-Agent": DEFAULT_USER_AGENT},
                 timeout=timeout,
             )
             low_raw = (raw or "").lower()
-            if (
-                200 <= code < 300
-                and isinstance(data, (dict, list))
-                and "missing authentication" not in low_raw
-                and "invalid api" not in low_raw
-            ):
-                return True, "Credenciais Gelbooru ativas e válidas."
-            if code in (401, 403) or "missing authentication" in low_raw or "invalid" in low_raw:
-                return False, "User ID ou API Key do Gelbooru inválidos."
-            return False, f"Erro HTTP {code} ao validar Gelbooru."
+            is_err_payload = (
+                "missing authentication" in low_raw
+                or "invalid api" in low_raw
+                or "invalid auth" in low_raw
+                or (isinstance(data, dict) and data.get("success") is False)
+            )
+            if 200 <= code < 300 and isinstance(data, (dict, list)) and not is_err_payload:
+                return True, f"Credenciais {label} ativas e válidas."
+            if code in (401, 403) or is_err_payload or "invalid" in low_raw:
+                return False, f"User ID ou API Key do {label} inválidos."
+            return False, f"Erro HTTP {code} ao validar {label}."
 
         if clean_id == "wallhaven":
             q = urllib.parse.urlencode({"apikey": creds["api-key"]})

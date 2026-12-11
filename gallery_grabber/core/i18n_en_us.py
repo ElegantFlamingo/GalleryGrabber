@@ -788,6 +788,11 @@ PT_TO_EN: dict[str, str] = {
     ),
     "ID numérico da conta Gelbooru": "Numeric Gelbooru account User ID",
     "API Key da página My Account": "API Key from your My Account page",
+    "User ID e API Key do Rule34 exigidos por api.rule34.xxx para baixar posts pela API.": (
+        "Rule34 User ID and API Key required by api.rule34.xxx to fetch posts via API."
+    ),
+    "ID numérico da conta Rule34": "Numeric Rule34 account User ID",
+    "API Key em My Account → Options": "API Key from My Account → Options",
     "API Key do Wallhaven necessária para baixar papéis de parede NSFW e coleções privadas.": (
         "Wallhaven API Key required to download NSFW wallpapers and private collections."
     ),
@@ -809,6 +814,8 @@ PT_TO_EN: dict[str, str] = {
     "Usuário ou API Key do Danbooru inválidos.": "Invalid Danbooru username or API Key.",
     "Credenciais Gelbooru ativas e válidas.": "Gelbooru credentials are active and valid.",
     "User ID ou API Key do Gelbooru inválidos.": "Invalid Gelbooru User ID or API Key.",
+    "Credenciais Rule34 ativas e válidas.": "Rule34 credentials are active and valid.",
+    "User ID ou API Key do Rule34 inválidos.": "Invalid Rule34 User ID or API Key.",
     "API Key do Wallhaven ativa e válida.": "Wallhaven API Key is active and valid.",
     "API Key do Wallhaven inválida ou expirada.": "Wallhaven API Key is invalid or expired.",
 

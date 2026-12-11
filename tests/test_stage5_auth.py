@@ -715,6 +715,10 @@ def test_oauth_api_tab_multi_provider_0600_and_live_validation(qapp, tmp_path, m
             return 200, {"accessJwt": "bsky_jwt"}, "{}"
         if "danbooru.donmai.us" in url:
             return 200, {"id": 42, "name": "dan_user"}, "{}"
+        if "api.rule34.xxx" in url:
+            if "api_key=r34_ok" in url and "user_id=999" in url:
+                return 200, [{"id": 123}], '[{"id": 123}]'
+            return 200, None, "Missing authentication. Go to api.rule34.xxx for more information"
         if "wallhaven.cc" in url:
             return 401, {"error": "Unauthorized"}, "{}"
         return 404, {}, ""
@@ -725,6 +729,8 @@ def test_oauth_api_tab_multi_provider_0600_and_live_validation(qapp, tmp_path, m
     assert test_oauth_provider("pixiv", {"refresh-token": "rt"})[0] is True
     assert test_oauth_provider("bluesky", {"username": "u.bsky.social", "password": "app"})[0] is True
     assert test_oauth_provider("danbooru", {"username": "dan", "api-key": "k"})[0] is True
+    assert test_oauth_provider("rule34", {"user-id": "999", "api-key": "r34_ok"})[0] is True
+    assert test_oauth_provider("rule34", {"user-id": "999", "api-key": "bad"})[0] is False
     assert test_oauth_provider("wallhaven", {"api-key": "bad"})[0] is False
 
     # 4. SettingsDialog exposes Tab 2 'OAuth & API' with all non-Pixiv providers + validation UI
@@ -751,10 +757,18 @@ def test_oauth_api_tab_multi_provider_0600_and_live_validation(qapp, tmp_path, m
     assert cfg.get_oauth_credentials("sankaku") == {}
     assert sk_card.lbl_status.text() == "Não configurado"
 
-    # Save via card UI
+    # Save via card UI (including Rule34 extractor section in auth JSON)
     sk_card.field_inputs["username"].setText("new_sk")
     sk_card.field_inputs["password"].setText("new_pw")
     sk_card.save_credentials()
     assert cfg.get_oauth_credentials("sankaku") == {"username": "new_sk", "password": "new_pw"}
     assert sk_card.lbl_status.text() == "Configurado"
+
+    r34_card = dlg.oauth_cards["rule34"]
+    r34_card.field_inputs["user-id"].setText("999")
+    r34_card.field_inputs["api-key"].setText("r34_secret")
+    r34_card.save_credentials()
+    assert cfg.get_oauth_credentials("rule34") == {"user-id": "999", "api-key": "r34_secret"}
+    saved_auth = json.loads(cfg.managed_pixiv_auth_path.read_text(encoding="utf-8"))
+    assert saved_auth["extractor"]["rule34"] == {"user-id": "999", "api-key": "r34_secret"}
     dlg.close()
